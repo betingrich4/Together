@@ -1,0 +1,40 @@
+import { queryOptions } from "@tanstack/react-query";
+import { getCatalog, getMovieDetail, getPlayableStream, getSuggestions } from "./movies.functions";
+import type { MediaType } from "./room-protocol";
+
+export const catalogQ = (type: MediaType, page: number, provider: "8" | "11" | "283" = "8") =>
+  queryOptions({
+    queryKey: ["catalog", type, provider, page],
+    queryFn: () => getCatalog({ data: { type, page, provider } }),
+    staleTime: 5 * 60 * 1000,
+  });
+
+export const movieDetailQ = (type: MediaType, tmdbId: number) =>
+  queryOptions({
+    queryKey: ["movie-detail", type, tmdbId],
+    queryFn: () => getMovieDetail({ data: { type, tmdbId } }),
+    staleTime: 30 * 60 * 1000,
+    enabled: tmdbId > 0,
+  });
+
+export const playableStreamQ = (
+  type: MediaType,
+  tmdbId: number,
+  season?: number,
+  episode?: number,
+) =>
+  queryOptions({
+    queryKey: ["playable-stream", type, tmdbId, season ?? 0, episode ?? 0],
+    queryFn: () => getPlayableStream({ data: { type, tmdbId, season, episode } }),
+    staleTime: 0,
+    gcTime: 0,
+    enabled: tmdbId > 0,
+  });
+
+export const suggestQ = (q: string) =>
+  queryOptions({
+    queryKey: ["suggest", q],
+    queryFn: () => getSuggestions({ data: { q } }),
+    staleTime: 60_000,
+    enabled: q.trim().length > 0,
+  });
