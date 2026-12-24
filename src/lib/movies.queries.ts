@@ -10,11 +10,21 @@ import {
   searchMovies,
 } from "./movies.functions";
 import type { MediaType } from "./room-protocol";
+import type { BrowseKind } from "./movies";
 
-export const catalogQ = (type: MediaType, page: number, provider: "8" | "11" | "283" = "8") =>
+// `provider` only matters for the BERA fallback path (Netflix/MUBI/
+// Crunchyroll) — FRAMEX (tried first, see getCatalog() in
+// movies.functions.ts) browses by `kind` (Popular/Latest/Upcoming)
+// instead, since it has no per-provider catalogs of its own.
+export const catalogQ = (
+  type: MediaType,
+  page: number,
+  kind: BrowseKind = "popular",
+  provider: "8" | "11" | "283" = "8",
+) =>
   queryOptions({
-    queryKey: ["catalog", type, provider, page],
-    queryFn: () => getCatalog({ data: { type, page, provider } }),
+    queryKey: ["catalog", type, kind, provider, page],
+    queryFn: () => getCatalog({ data: { type, page, provider, kind } }),
     staleTime: 5 * 60 * 1000,
   });
 
@@ -66,10 +76,10 @@ export const categoriesQ = () =>
     staleTime: 60 * 60 * 1000,
   });
 
-export const categoryItemsQ = (slug: string) =>
+export const categoryItemsQ = (slug: string, source: "framex" | "bera" = "framex") =>
   queryOptions({
-    queryKey: ["category-items", slug],
-    queryFn: () => getCategoryItems({ data: { slug } }),
+    queryKey: ["category-items", source, slug],
+    queryFn: () => getCategoryItems({ data: { slug, source } }),
     staleTime: 15 * 60 * 1000,
     enabled: slug.length > 0,
   });

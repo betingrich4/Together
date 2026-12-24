@@ -87,14 +87,28 @@ export const CATALOG_PROVIDERS = [
   { id: "283", name: "Crunchyroll" },
 ] as const;
 
-function str(v: unknown, fallback = ""): string {
+// FRAMEX (the primary catalog source, see framex-movies.ts) has no concept
+// of BERA's provider catalogs above — it's one TMDB-wide catalog browsable
+// as Popular/Latest/Upcoming instead. Declared here (rather than in
+// framex-movies.ts) so the client-side Browse tab UI (movie-browser.tsx)
+// can import it without pulling in any server-only FRAMEX fetch code.
+export const BROWSE_KINDS = [
+  { id: "popular", name: "Popular" },
+  { id: "latest", name: "Latest" },
+  { id: "upcoming", name: "Upcoming" },
+] as const;
+export type BrowseKind = (typeof BROWSE_KINDS)[number]["id"];
+
+// Exported (not just used locally) so framex-movies.ts can reuse the exact
+// same loose-JSON coercion instead of duplicating it.
+export function str(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : typeof v === "number" ? String(v) : fallback;
 }
-function num(v: unknown, fallback = 0): number {
+export function num(v: unknown, fallback = 0): number {
   const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
   return Number.isFinite(n) ? n : fallback;
 }
-function obj(v: unknown): Record<string, unknown> {
+export function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
@@ -297,6 +311,11 @@ export interface NamedList {
   title: string;
   slug: string;
   count: number;
+  // Which backend this category/list came from — FRAMEX's category slugs
+  // (e.g. "action", "sci-fi-and-fantasy") and BERA's list slugs are
+  // different universes, so getCategoryItems() needs this to know which
+  // fetcher to call for a given slug rather than guessing/cross-falling-back.
+  source: "framex" | "bera";
 }
 
 export interface ListItem extends CatalogItem {
@@ -366,7 +385,7 @@ export async function getNamedLists(): Promise<NamedList[]> {
       const slug = str(e.slug);
       if (!slug || seen.has(slug)) continue;
       seen.add(slug);
-      lists.push({ title: str(e.title, slug), slug, count: num(e.count) });
+      lists.push({ title: str(e.title, slug), slug, count: num(e.count), source: "bera" });
     }
     return lists;
   });

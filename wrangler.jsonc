@@ -7,12 +7,13 @@
   "observability": {
     "enabled": true,
   },
-  // BERA_API_KEY is intentionally NOT declared here. Plaintext values under
-  // `vars` are visible to anyone who can read this (committed) config file
-  // and show up in `wrangler deployments`/dashboard output. The key is a
-  // secret instead:
-  //   - Production: `wrangler secret put BERA_API_KEY` (stored encrypted by
-  //     Cloudflare, never written to this file or git).
+  // BERA_API_KEY and FRAMEX_API_KEY are intentionally NOT declared here.
+  // Plaintext values under `vars` are visible to anyone who can read this
+  // (committed) config file and show up in `wrangler deployments`/dashboard
+  // output. Both keys are secrets instead:
+  //   - Production: `wrangler secret put BERA_API_KEY` / `wrangler secret
+  //     put FRAMEX_API_KEY` (stored encrypted by Cloudflare, never written
+  //     to this file or git).
   //   - Local dev: `.dev.vars` (gitignored, see .dev.vars.example) — the
   //     Cloudflare Vite plugin loads it automatically, no entry needed here.
   "durable_objects": {

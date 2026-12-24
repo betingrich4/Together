@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import {
+  BROWSE_KINDS,
   CATALOG_PROVIDERS,
   discoverCatalog,
   getDetail,
@@ -14,41 +15,90 @@ import {
   searchCatalog,
   suggestTitles,
   tvPlayPath,
+  type BrowseKind,
+  type CatalogPage,
+  type ListItem,
+  type MediaType,
+  type MovieDetail,
+  type NamedList,
+  type StreamOption,
 } from "./movies";
 import { BERA_BASE_URL, BERA_USER_AGENT, envVar } from "./bera";
+import {
+  fxDiscover,
+  fxGetCategories,
+  fxGetCategoryItems,
+  fxGetDetail,
+  fxGetPlayableStream,
+  fxGetTrending,
+  fxSearch,
+} from "./framex-movies";
+import { isInsufficientTokens, FRAMEX_ORIGIN } from "./framex";
 import { signStreamToken } from "./stream-token";
+
+// ---------------------------------------------------------------------
+// FRAMEX-first, BERA-fallback dispatch.
+//
+// Per the project brief: FRAMEX is the primary movie data/streaming
+// source, BERA stays wired in as the automatic fallback — never removed.
+// Every exported server fn below tries FRAMEX first and only falls back
+// to the existing BERA-backed implementation if FRAMEX throws (network
+// error, 401/404/502, or `402 INSUFFICIENT_TOKENS` once the configured
+// key's balance runs out). isInsufficientTokens() doesn't change the
+// *behavior* here (both paths still fall back the same way) — it's just
+// surfaced so these catches can log/short-circuit distinctly later if
+// needed.
+function logFramexFallback(what: string, err: unknown) {
+  const reason = isInsufficientTokens(err) ? "out of tokens" : err instanceof Error ? err.message : String(err);
+  console.warn(`[framex] ${what} failed, falling back to BERA: ${reason}`);
+}
 
 const mediaType = z.enum(["movie", "tv"]);
 const providerId = z.enum(["8", "11", "283"]).catch("8");
+const browseKind = z.enum(["popular", "latest", "upcoming"]).catch("popular");
 
 const catalogInput = z.object({
   type: mediaType.catch("movie"),
   page: z.number().int().min(1).max(50).catch(1),
   provider: providerId,
+  kind: browseKind,
 });
 export const getCatalog = createServerFn({ method: "GET" })
   .validator((d: unknown) => catalogInput.parse(d))
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<CatalogPage & { error: string | null }> => {
     try {
-      return await discoverCatalog(data.type, data.page, data.provider);
-    } catch {
-      return {
-        provider: "Unavailable",
-        providerId: data.provider,
-        type: data.type,
-        page: data.page,
-        totalPages: 1,
-        totalResults: 0,
-        results: [],
-        error: "The catalog is temporarily unavailable.",
-      };
+      const page = await fxDiscover(data.kind as BrowseKind, data.type, data.page);
+      return { ...page, error: null };
+    } catch (err) {
+      logFramexFallback("discover", err);
+      try {
+        const page = await discoverCatalog(data.type, data.page, data.provider);
+        return { ...page, error: null };
+      } catch {
+        return {
+          provider: "Unavailable",
+          providerId: data.provider,
+          type: data.type,
+          page: data.page,
+          totalPages: 1,
+          totalResults: 0,
+          results: [],
+          error: "The catalog is temporarily unavailable.",
+        };
+      }
     }
   });
 
 const detailInput = z.object({ type: mediaType, tmdbId: z.number().int().positive() });
 export const getMovieDetail = createServerFn({ method: "GET" })
   .validator((d: unknown) => detailInput.parse(d))
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<{ detail: MovieDetail | null; error: string | null }> => {
+    try {
+      const detail = await fxGetDetail(data.type, data.tmdbId);
+      if (detail) return { detail, error: null };
+    } catch (err) {
+      logFramexFallback("detail", err);
+    }
     const detail = await getDetail(data.type, data.tmdbId);
     return { detail, error: detail ? null : "This title is not available right now." };
   });
@@ -61,7 +111,33 @@ const streamInput = z.object({
 });
 export const getPlayableStream = createServerFn({ method: "GET" })
   .validator((d: unknown) => streamInput.parse(d))
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<{ streams: StreamOption[]; error: string | null }> => {
+    try {
+      const fx = await fxGetPlayableStream(data.type, data.tmdbId, data.season, data.episode);
+      if (fx) {
+        // fxGetPlayableStream() only probed the raw FRAMEX hlsUrl server-side
+        // to confirm it's real — it must never be handed to the browser
+        // as-is. FRAMEX requires an `Origin: *.workers.dev` header on every
+        // request (confirmed via testing, including the signed playback
+        // URLs themselves), which a <video>/hls.js request from the
+        // browser's real origin can't supply, and the project's playback
+        // design keeps every URL same-origin anyway — so this routes
+        // through the same signed `/api/stream` proxy BERA's URLs use,
+        // with FRAMEX's required Origin header attached server-side.
+        const proxied = await Promise.all(
+          fx.options.map(async (opt) => {
+            const token = await signStreamToken({ url: opt.url, headers: { Origin: FRAMEX_ORIGIN } });
+            return { ...opt, url: `/api/stream?token=${encodeURIComponent(token)}&type=hls` };
+          }),
+        );
+        return { streams: proxied, error: null };
+      }
+      // FRAMEX answered but had no real source for this title — fall
+      // through to BERA rather than treat it as a hard failure.
+      logFramexFallback("stream", new Error("no working source"));
+    } catch (err) {
+      logFramexFallback("stream", err);
+    }
     try {
       // `/api/movies/stream/...` is only used here as an existence check —
       // it tells us whether BERA has a matching source at all (it 502s for
@@ -110,7 +186,18 @@ export const searchMovies = createServerFn({ method: "GET" })
   .validator((d: unknown) => searchInput.parse(d))
   .handler(async ({ data }) => {
     try {
-      return await searchCatalog(data.q, data.type);
+      const result = await fxSearch(data.q, data.type);
+      if (result.results.length > 0) return { ...result, error: null };
+      // Empty FRAMEX result could just mean "no matches" — but it's cheap
+      // to also check BERA's local index, since a real miss there returns
+      // instantly too (its catalog is already warm/cached most of the time).
+      logFramexFallback("search (empty)", new Error("no results"));
+    } catch (err) {
+      logFramexFallback("search", err);
+    }
+    try {
+      const result = await searchCatalog(data.q, data.type);
+      return { ...result, error: null };
     } catch {
       return { query: data.q, results: [], indexedTitles: 0, error: "Search is temporarily unavailable." };
     }
@@ -129,12 +216,25 @@ export const getSuggestions = createServerFn({ method: "GET" })
 
 export const listProviders = createServerFn({ method: "GET" }).handler(async () => ({
   providers: CATALOG_PROVIDERS,
+  kinds: BROWSE_KINDS,
 }));
 
-// Trending + curated categories — see getTrending()/getListItems() in
-// movies.ts for why these have to be matched against our TMDB catalog
-// rather than played directly off BERA's subjectId-keyed responses.
-export const getTrendingTitles = createServerFn({ method: "GET" }).handler(async () => {
+// Trending + curated categories — FRAMEX's own `/movies/trending` and
+// `/categories/*` are both already TMDB-id-keyed (see framex-movies.ts),
+// unlike BERA's subjectId-keyed equivalents which getTrending()/
+// getListItems() in movies.ts have to title-match against our own TMDB
+// catalog before anything is playable.
+export const getTrendingTitles = createServerFn({ method: "GET" }).handler(async (): Promise<{
+  items: ListItem[];
+  error: string | null;
+}> => {
+  try {
+    const items = await fxGetTrending();
+    if (items.length > 0) return { items, error: null };
+    logFramexFallback("trending (empty)", new Error("no results"));
+  } catch (err) {
+    logFramexFallback("trending", err);
+  }
   try {
     return { items: await getTrending(), error: null };
   } catch {
@@ -142,7 +242,17 @@ export const getTrendingTitles = createServerFn({ method: "GET" }).handler(async
   }
 });
 
-export const getCategories = createServerFn({ method: "GET" }).handler(async () => {
+export const getCategories = createServerFn({ method: "GET" }).handler(async (): Promise<{
+  lists: NamedList[];
+  error: string | null;
+}> => {
+  try {
+    const lists = await fxGetCategories();
+    if (lists.length > 0) return { lists, error: null };
+    logFramexFallback("categories (empty)", new Error("no results"));
+  } catch (err) {
+    logFramexFallback("categories", err);
+  }
   try {
     return { lists: await getNamedLists(), error: null };
   } catch {
@@ -150,13 +260,33 @@ export const getCategories = createServerFn({ method: "GET" }).handler(async () 
   }
 });
 
-const listInput = z.object({ slug: z.string().trim().min(1).max(100) });
+// `slug` alone doesn't say which backend it came from (FRAMEX genre slugs
+// vs. BERA list slugs are different universes) — the client always sends
+// back the `source` tag getCategories() attached to each NamedList so this
+// calls the matching fetcher directly instead of guessing/double-trying.
+const listInput = z.object({
+  slug: z.string().trim().min(1).max(100),
+  source: z.enum(["framex", "bera"]).catch("framex"),
+});
 export const getCategoryItems = createServerFn({ method: "GET" })
   .validator((d: unknown) => listInput.parse(d))
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<{ items: ListItem[]; error: string | null }> => {
+    if (data.source === "bera") {
+      try {
+        return { items: await getListItems(data.slug), error: null };
+      } catch {
+        return { items: [], error: "This category is temporarily unavailable." };
+      }
+    }
     try {
-      return { items: await getListItems(data.slug), error: null };
-    } catch {
-      return { items: [], error: "This category is temporarily unavailable." };
+      const items = await fxGetCategoryItems(data.slug);
+      return { items, error: null };
+    } catch (err) {
+      logFramexFallback("category items", err);
+      try {
+        return { items: await getListItems(data.slug), error: null };
+      } catch {
+        return { items: [], error: "This category is temporarily unavailable." };
+      }
     }
   });

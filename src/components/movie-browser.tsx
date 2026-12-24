@@ -5,7 +5,7 @@ import { Button } from "./ui/button";
 import { Icon, SkeletonGrid, EmptyState } from "./ui-bits";
 import { MovieCard } from "./movie-card";
 import { catalogQ, catalogSearchQ, categoriesQ, categoryItemsQ, trendingQ } from "@/lib/movies.queries";
-import { CATALOG_PROVIDERS, type CatalogItem, type MediaType, type NamedList } from "@/lib/movies";
+import { BROWSE_KINDS, type BrowseKind, type CatalogItem, type MediaType, type NamedList } from "@/lib/movies";
 
 // Debounce the search box so typing doesn't fire a request per keystroke —
 // the search query crawls/caches BERA's full catalog server-side (see
@@ -98,8 +98,16 @@ function CategoryList({
   );
 }
 
-function CategoryGrid({ slug, onPick }: { slug: string; onPick: (item: CatalogItem) => void }) {
-  const { data, isLoading, isError } = useQuery(categoryItemsQ(slug));
+function CategoryGrid({
+  slug,
+  source,
+  onPick,
+}: {
+  slug: string;
+  source: "framex" | "bera";
+  onPick: (item: CatalogItem) => void;
+}) {
+  const { data, isLoading, isError } = useQuery(categoryItemsQ(slug, source));
   const items = data?.items ?? [];
   if (isLoading) return <SkeletonGrid count={12} />;
   if (isError || items.length === 0)
@@ -131,13 +139,13 @@ export function MovieBrowser({
   const [mode, setMode] = useState<BrowseMode>("browse");
   const [category, setCategory] = useState<NamedList | null>(null);
   const [type, setType] = useState<MediaType>("movie");
-  const [provider, setProvider] = useState<"8" | "11" | "283">("8");
+  const [kind, setKind] = useState<BrowseKind>("popular");
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebounced(query, 350);
   const isSearching = debouncedQuery.trim().length > 1;
 
-  const browseQ = useQuery({ ...catalogQ(type, page, provider), enabled: !isSearching && mode === "browse" });
+  const browseQ = useQuery({ ...catalogQ(type, page, kind), enabled: !isSearching && mode === "browse" });
   const searchQ = useQuery({ ...catalogSearchQ(debouncedQuery, type), enabled: isSearching && mode === "browse" });
 
   const { data, isLoading, isError } = isSearching ? searchQ : browseQ;
@@ -149,8 +157,8 @@ export function MovieBrowser({
     setType(next);
     setPage(1);
   }
-  function switchProvider(next: "8" | "11" | "283") {
-    setProvider(next);
+  function switchKind(next: BrowseKind) {
+    setKind(next);
     setPage(1);
   }
   function switchMode(next: BrowseMode) {
@@ -196,13 +204,13 @@ export function MovieBrowser({
             )}
             {mode === "browse" && !isSearching && (
               <div className="flex gap-1 rounded-full bg-secondary p-1">
-                {CATALOG_PROVIDERS.map((p) => (
+                {BROWSE_KINDS.map((k) => (
                   <button
-                    key={p.id}
-                    onClick={() => switchProvider(p.id)}
-                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${provider === p.id ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+                    key={k.id}
+                    onClick={() => switchKind(k.id)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${kind === k.id ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
                   >
-                    {p.name}
+                    {k.name}
                   </button>
                 ))}
               </div>
@@ -234,7 +242,7 @@ export function MovieBrowser({
               <TrendingGrid onPick={onPick} />
             ) : mode === "categories" ? (
               category ? (
-                <CategoryGrid slug={category.slug} onPick={onPick} />
+                <CategoryGrid slug={category.slug} source={category.source} onPick={onPick} />
               ) : (
                 <EmptyState icon="fa-layer-group" title="Pick a category above" hint="We'll only show titles that actually play." />
               )

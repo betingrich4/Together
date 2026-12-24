@@ -27,23 +27,30 @@ function useHlsSource(videoRef: React.RefObject<HTMLVideoElement | null>, url: s
       };
     }
 
-    if (video.canPlayType("application/vnd.apple.mpegurl")) {
-      video.src = url;
-    } else {
-      import("hls.js").then(({ default: Hls }) => {
-        if (cancelled) return;
-        if (Hls.isSupported()) {
-          hls = new Hls({ maxBufferLength: 30 });
-          hls.loadSource(url);
-          hls.attachMedia(video);
-          hls.on(Hls.Events.ERROR, (_e, data) => {
-            if (data.fatal) setFailed(true);
-          });
-        } else {
-          video.src = url;
-        }
-      });
-    }
+    // Prefer hls.js (via Media Source Extensions) whenever it's actually
+    // supported, and only fall back to assigning `url` as a native <video>
+    // src when it isn't. Checking `video.canPlayType(...)` *first* (the
+    // more common pattern) is unreliable here: some Chromium builds report
+    // "maybe" for `application/vnd.apple.mpegurl` without truly supporting
+    // it, so the browser attempts "native" playback, silently fails to
+    // actually demux the stream, and throws `MEDIA_ERR_SRC_NOT_SUPPORTED`
+    // (confirmed happening in testing) — even though hls.js would have
+    // played the exact same URL fine via MSE a moment later.
+    import("hls.js").then(({ default: Hls }) => {
+      if (cancelled) return;
+      if (Hls.isSupported()) {
+        hls = new Hls({ maxBufferLength: 30 });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.ERROR, (_e, data) => {
+          if (data.fatal) setFailed(true);
+        });
+      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = url;
+      } else {
+        setFailed(true);
+      }
+    });
     return () => {
       cancelled = true;
       hls?.destroy();
