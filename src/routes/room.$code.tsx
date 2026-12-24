@@ -7,31 +7,35 @@ import { Input } from "@/components/ui/input";
 import { MovieBrowser } from "@/components/movie-browser";
 import { RoomChat } from "@/components/room-chat";
 import { SyncedPlayer } from "@/components/synced-player";
-import { getStoredName, setStoredName } from "@/lib/identity";
+import { RelatedVideos } from "@/components/related-videos";
+import { getStoredName, setStoredName, touchSavedRoom } from "@/lib/identity";
 import { useRoom } from "@/lib/use-room";
 import { playableStreamQ } from "@/lib/movies.queries";
 import type { CatalogItem } from "@/lib/movies";
+import type { WatchHistoryEntry } from "@/lib/room-protocol";
 
 export const Route = createFileRoute("/room/$code")({
   component: RoomPage,
 });
 
-function RoomCodeBadge({ code }: { code: string }) {
+function InviteBadge({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const link = `${typeof window !== "undefined" ? window.location.origin : ""}/room/${code}`;
+    void navigator.clipboard?.writeText(link).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
   return (
     <button
       type="button"
-      onClick={() => {
-        void navigator.clipboard?.writeText(code).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-      className="flex items-center gap-2 rounded-full border border-border bg-secondary px-3 py-1.5 text-xs font-semibold"
-      title="Copy room code"
+      onClick={copy}
+      className="flex items-center gap-2 rounded-full border border-border bg-secondary px-3 py-1.5 text-xs font-semibold transition hover:bg-accent"
+      title="Copy invite link for your partner"
     >
-      <span className="room-code">{code}</span>
-      <Icon name={copied ? "fa-check" : "fa-copy"} className={copied ? "text-primary" : "text-muted-foreground"} />
+      <Icon name={copied ? "fa-check" : "fa-link"} className={copied ? "text-primary" : "text-muted-foreground"} />
+      {copied ? "Link copied" : "Copy invite link"}
     </button>
   );
 }
@@ -49,6 +53,10 @@ function NameGate({ onSubmit }: { onSubmit: (name: string) => void }) {
   return (
     <main className="flex min-h-screen items-center justify-center px-6">
       <div className="glass w-full max-w-sm p-6 text-center">
+        <div className="brand mb-4 justify-center">
+          <span className="brand-mark">4U</span>
+          Movies 4U
+        </div>
         <Icon name="fa-user" className="mb-3 text-2xl text-primary" />
         <h1 className="text-lg font-semibold">What should we call you?</h1>
         <form
@@ -68,19 +76,68 @@ function NameGate({ onSubmit }: { onSubmit: (name: string) => void }) {
   );
 }
 
-function RoomClosedScreen({ reason }: { reason: string }) {
-  const navigate = useNavigate();
+function WaitingForPartner({ code }: { code: string }) {
   return (
-    <main className="flex min-h-screen items-center justify-center px-6">
-      <div className="glass w-full max-w-sm p-6 text-center">
-        <Icon name="fa-door-closed" className="mb-3 text-3xl text-live" />
-        <h1 className="text-lg font-semibold">Room closed</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{reason}</p>
-        <Button className="mt-5 w-full" onClick={() => void navigate({ to: "/" })}>
-          Back to home
-        </Button>
+    <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">
+      <Icon name="fa-user-clock" className="text-3xl text-primary" />
+      <p className="font-medium">Waiting for your partner to join</p>
+      <p className="max-w-sm text-sm text-muted-foreground">
+        You can't start watching alone — share this room's invite link so they can hop in. Once they're
+        connected, you'll both see the browse button light up.
+      </p>
+      <InviteBadge code={code} />
+    </div>
+  );
+}
+
+function HistoryStrip({ history, onResume }: { history: WatchHistoryEntry[]; onResume: (entry: WatchHistoryEntry) => void }) {
+  if (history.length === 0) return null;
+  return (
+    <div className="mb-5">
+      <p className="eyebrow mb-3">
+        <Icon name="fa-clock-rotate-left" />
+        Continue watching together
+      </p>
+      <div className="flex gap-3 overflow-x-auto pb-1">
+        {history.slice(0, 10).map((entry) => {
+          const pct = entry.durationSeconds
+            ? Math.min(100, Math.round((entry.lastPositionSeconds / entry.durationSeconds) * 100))
+            : null;
+          return (
+            <button
+              key={`${entry.movie.type}-${entry.movie.tmdbId}-${entry.movie.season ?? 0}-${entry.movie.episode ?? 0}`}
+              type="button"
+              onClick={() => onResume(entry)}
+              className="group w-28 shrink-0 text-left sm:w-32"
+            >
+              <div className="poster-tile">
+                {entry.movie.cover ? (
+                  <img src={entry.movie.cover} alt="" referrerPolicy="no-referrer" />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-secondary">
+                    <Icon name="fa-film" className="text-xl text-muted-foreground" />
+                  </div>
+                )}
+                <div className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/40 group-hover:opacity-100">
+                  <Icon name={entry.finished ? "fa-rotate-right" : "fa-play"} className="text-xl text-white" />
+                </div>
+                {pct != null && !entry.finished && (
+                  <div className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
+                    <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                  </div>
+                )}
+                {entry.finished && (
+                  <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-primary-foreground">
+                    Watched
+                  </span>
+                )}
+              </div>
+              <p className="mt-1.5 line-clamp-1 text-xs font-medium">{entry.movie.title}</p>
+            </button>
+          );
+        })}
       </div>
-    </main>
+    </div>
   );
 }
 
@@ -99,18 +156,37 @@ function RoomPage() {
 
   const { snapshot, send } = useRoom(name ? code : "", name ?? "");
 
+  useEffect(() => {
+    if (snapshot.status === "open") touchSavedRoom(code, snapshot.peer?.name ?? null);
+  }, [snapshot.status, snapshot.peer?.name, code]);
+
   const movie = snapshot.movie;
   const streamQuery = useQuery(
     playableStreamQ(movie?.type ?? "movie", movie?.tmdbId ?? 0, movie?.season, movie?.episode),
   );
   const bestStream = streamQuery.data?.streams?.[0]?.url ?? null;
 
+  const historyEntry = useMemo(() => {
+    if (!movie) return null;
+    return (
+      snapshot.history.find(
+        (h) =>
+          h.movie.type === movie.type &&
+          h.movie.tmdbId === movie.tmdbId &&
+          (h.movie.season ?? 0) === (movie.season ?? 0) &&
+          (h.movie.episode ?? 0) === (movie.episode ?? 0),
+      ) ?? null
+    );
+  }, [movie, snapshot.history]);
+
+  const hasPartner = Boolean(snapshot.peer && snapshot.peerOnline);
+
   const statusLabel = useMemo(() => {
     switch (snapshot.status) {
       case "connecting":
         return "Connecting…";
       case "open":
-        return snapshot.peer ? `Connected with ${snapshot.peer.name}` : "Waiting for your partner…";
+        return hasPartner ? `Connected with ${snapshot.peer!.name}` : "Waiting for your partner…";
       case "full":
         return "This room already has two people.";
       case "error":
@@ -118,7 +194,7 @@ function RoomPage() {
       default:
         return "";
     }
-  }, [snapshot.status, snapshot.peer]);
+  }, [snapshot.status, hasPartner, snapshot.peer]);
 
   if (!name) {
     return (
@@ -129,10 +205,6 @@ function RoomPage() {
         }}
       />
     );
-  }
-
-  if (snapshot.status === "closed") {
-    return <RoomClosedScreen reason={snapshot.closedReason ?? "Your watch partner left."} />;
   }
 
   if (snapshot.status === "full") {
@@ -167,17 +239,29 @@ function RoomPage() {
     setEpisode(1);
   }
 
+  function resumeFromHistory(entry: WatchHistoryEntry) {
+    send({ type: "select-movie", movie: entry.movie });
+    if (entry.movie.type === "tv") {
+      setSeason(entry.movie.season ?? 1);
+      setEpisode(entry.movie.episode ?? 1);
+    }
+  }
+
   return (
     <main className="mx-auto min-h-screen max-w-6xl px-4 py-6 sm:px-6">
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="brand">
-          <span className="brand-mark">T</span>
-          Together
+          <span className="brand-mark">4U</span>
+          Movies 4U
         </div>
         <div className="flex items-center gap-3">
-          <RoomCodeBadge code={code} />
+          <Button variant="secondary" size="sm" onClick={() => void navigate({ to: "/" })}>
+            <Icon name="fa-house" />
+            Rooms
+          </Button>
+          <InviteBadge code={code} />
           <div className="flex items-center gap-2 rounded-full border border-border bg-secondary px-3 py-1.5 text-xs">
-            <span className={`h-2 w-2 rounded-full ${snapshot.status === "open" && snapshot.peer ? "bg-primary" : "live-dot"}`} />
+            <span className={`h-2 w-2 rounded-full ${hasPartner ? "bg-primary" : "live-dot"}`} />
             {statusLabel}
           </div>
         </div>
@@ -194,30 +278,44 @@ function RoomPage() {
             <span className="text-sm font-medium" style={{ color: "var(--peer)" }}>
               {snapshot.peer.name}
             </span>
+            <span className={`h-1.5 w-1.5 rounded-full ${hasPartner ? "bg-primary" : "bg-muted-foreground/40"}`} />
           </div>
         ) : (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Icon name="fa-hourglass-half" />
-            Share the room code above with your partner.
+            Send your partner the invite link above to connect.
           </p>
         )}
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
         <section className="min-w-0">
-          {snapshot.watching && movie ? (
+          {!hasPartner && !snapshot.watching && <WaitingForPartner code={code} />}
+
+          {hasPartner && snapshot.watching && movie ? (
             streamQuery.isLoading ? (
               <div className="flex aspect-video w-full items-center justify-center rounded-2xl bg-black">
                 <Icon name="fa-spinner" className="fa-spin text-2xl text-muted-foreground" />
               </div>
             ) : bestStream ? (
-              <SyncedPlayer
-                url={bestStream}
-                title={movie.title}
-                remoteState={snapshot.playback}
-                onLocalChange={(playing, positionSeconds) => send({ type: "playback", playing, positionSeconds })}
-                onClose={() => send({ type: "leave-movie" })}
-              />
+              <>
+                <SyncedPlayer
+                  url={bestStream}
+                  title={movie.title}
+                  remoteState={snapshot.playback}
+                  onLocalChange={(playing, positionSeconds, durationSeconds) =>
+                    send({ type: "playback", playing, positionSeconds, durationSeconds })
+                  }
+                  onClose={() => send({ type: "leave-movie" })}
+                />
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button variant="secondary" size="sm" onClick={() => setBrowserOpen(true)}>
+                    <Icon name="fa-arrows-rotate" />
+                    Choose another video
+                  </Button>
+                </div>
+                <RelatedVideos current={movie} onPick={pickMovie} />
+              </>
             ) : (
               <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">
                 <Icon name="fa-triangle-exclamation" className="text-2xl text-muted-foreground" />
@@ -235,7 +333,7 @@ function RoomPage() {
                 </div>
               </div>
             )
-          ) : movie ? (
+          ) : hasPartner && movie ? (
             <div className="glass overflow-hidden">
               <div className="flex flex-col gap-4 p-5 sm:flex-row">
                 <div className="poster-tile w-28 shrink-0 sm:w-36">
@@ -250,6 +348,13 @@ function RoomPage() {
                   <p className="text-sm text-muted-foreground">
                     {movie.year} · {movie.type === "tv" ? "Series" : "Movie"}
                   </p>
+
+                  {historyEntry && !historyEntry.finished && historyEntry.durationSeconds && (
+                    <p className="mt-2 flex items-center gap-1.5 text-xs text-primary">
+                      <Icon name="fa-clock-rotate-left" />
+                      Resume from {Math.round((historyEntry.lastPositionSeconds / 60) * 10) / 10} min in
+                    </p>
+                  )}
 
                   {movie.type === "tv" && (
                     <div className="mt-3 flex items-center gap-2 text-sm">
@@ -281,11 +386,14 @@ function RoomPage() {
                             movie: { ...movie, season, episode },
                           });
                         }
-                        send({ type: "start-watching" });
+                        send({
+                          type: "start-watching",
+                          resumeSeconds: historyEntry && !historyEntry.finished ? historyEntry.lastPositionSeconds : 0,
+                        });
                       }}
                     >
                       <Icon name="fa-play" />
-                      Start watching together
+                      {historyEntry && !historyEntry.finished ? "Resume together" : "Start watching together"}
                     </Button>
                     <Button variant="secondary" onClick={() => setBrowserOpen(true)}>
                       <Icon name="fa-arrows-rotate" />
@@ -295,15 +403,18 @@ function RoomPage() {
                 </div>
               </div>
             </div>
-          ) : (
-            <EmptyState
-              icon="fa-film"
-              title="Nothing picked yet"
-              hint="Either of you can browse and choose a movie or show to watch together."
-            />
-          )}
+          ) : hasPartner ? (
+            <>
+              <HistoryStrip history={snapshot.history} onResume={resumeFromHistory} />
+              <EmptyState
+                icon="fa-film"
+                title="Nothing picked yet"
+                hint="Either of you can browse and choose a movie or show to watch together."
+              />
+            </>
+          ) : null}
 
-          {!snapshot.watching && (
+          {hasPartner && !snapshot.watching && (
             <div className="mt-4">
               <Button size="lg" className="w-full sm:w-auto" onClick={() => setBrowserOpen(true)}>
                 <Icon name="fa-magnifying-glass" />
@@ -314,11 +425,28 @@ function RoomPage() {
         </section>
 
         <aside className="min-h-[420px] lg:min-h-0">
-          <RoomChat chat={snapshot.chat} youId={snapshot.you?.id ?? null} onSend={(text) => send({ type: "chat", text })} />
+          <RoomChat
+            chat={snapshot.chat}
+            youId={snapshot.you?.id ?? null}
+            peerName={snapshot.peer?.name ?? null}
+            peerOnline={hasPartner}
+            partnerBrowsing={snapshot.partnerBrowsing}
+            onSend={(text) => send({ type: "chat", text })}
+          />
         </aside>
       </div>
 
-      <MovieBrowser open={browserOpen} onOpenChange={setBrowserOpen} onPick={pickMovie} />
+      <MovieBrowser
+        open={browserOpen}
+        onOpenChange={setBrowserOpen}
+        onPick={pickMovie}
+        onHover={(item) =>
+          send({
+            type: "browsing",
+            item: item ? { tmdbId: item.tmdbId, type: item.type, title: item.title, cover: item.cover } : null,
+          })
+        }
+      />
     </main>
   );
 }

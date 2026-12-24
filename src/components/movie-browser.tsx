@@ -43,7 +43,13 @@ function ModeTabs({ mode, onChange }: { mode: BrowseMode; onChange: (m: BrowseMo
   );
 }
 
-function TrendingGrid({ onPick }: { onPick: (item: CatalogItem) => void }) {
+function TrendingGrid({
+  onPick,
+  onHover,
+}: {
+  onPick: (item: CatalogItem) => void;
+  onHover?: (item: CatalogItem | null) => void;
+}) {
   const { data, isLoading, isError } = useQuery(trendingQ());
   const items = data?.items ?? [];
   if (isLoading) return <SkeletonGrid count={12} />;
@@ -58,7 +64,7 @@ function TrendingGrid({ onPick }: { onPick: (item: CatalogItem) => void }) {
   return (
     <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
       {items.map((item) => (
-        <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} />
+        <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} onHover={onHover} />
       ))}
     </div>
   );
@@ -102,10 +108,12 @@ function CategoryGrid({
   slug,
   source,
   onPick,
+  onHover,
 }: {
   slug: string;
   source: "framex" | "bera";
   onPick: (item: CatalogItem) => void;
+  onHover?: (item: CatalogItem | null) => void;
 }) {
   const { data, isLoading, isError } = useQuery(categoryItemsQ(slug, source));
   const items = data?.items ?? [];
@@ -121,7 +129,7 @@ function CategoryGrid({
   return (
     <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
       {items.map((item) => (
-        <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} />
+        <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} onHover={onHover} />
       ))}
     </div>
   );
@@ -131,10 +139,15 @@ export function MovieBrowser({
   open,
   onOpenChange,
   onPick,
+  onHover,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPick: (item: CatalogItem) => void;
+  /** Fired as the viewer's cursor/focus settles on a title, and with `null`
+   * when nothing is highlighted — relayed live to the partner (see
+   * room.$code.tsx) so they can see what the other side is browsing. */
+  onHover?: (item: CatalogItem | null) => void;
 }) {
   const [mode, setMode] = useState<BrowseMode>("browse");
   const [category, setCategory] = useState<NamedList | null>(null);
@@ -144,6 +157,11 @@ export function MovieBrowser({
   const [query, setQuery] = useState("");
   const debouncedQuery = useDebounced(query, 350);
   const isSearching = debouncedQuery.trim().length > 1;
+
+  useEffect(() => {
+    if (!open) onHover?.(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const browseQ = useQuery({ ...catalogQ(type, page, kind), enabled: !isSearching && mode === "browse" });
   const searchQ = useQuery({ ...catalogSearchQ(debouncedQuery, type), enabled: isSearching && mode === "browse" });
@@ -239,10 +257,10 @@ export function MovieBrowser({
 
           <div className="flex-1 overflow-y-auto px-5 py-4">
             {mode === "trending" ? (
-              <TrendingGrid onPick={onPick} />
+              <TrendingGrid onPick={onPick} onHover={onHover} />
             ) : mode === "categories" ? (
               category ? (
-                <CategoryGrid slug={category.slug} source={category.source} onPick={onPick} />
+                <CategoryGrid slug={category.slug} source={category.source} onPick={onPick} onHover={onHover} />
               ) : (
                 <EmptyState icon="fa-layer-group" title="Pick a category above" hint="We'll only show titles that actually play." />
               )
@@ -265,7 +283,7 @@ export function MovieBrowser({
             ) : (
               <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
                 {results.map((item: CatalogItem) => (
-                  <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} />
+                  <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} onHover={onHover} />
                 ))}
               </div>
             )}

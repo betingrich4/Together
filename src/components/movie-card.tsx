@@ -1,9 +1,25 @@
 import { Icon } from "./ui-bits";
 import type { CatalogItem } from "@/lib/movies";
 
-export function MovieCard({ item, onPick }: { item: CatalogItem; onPick: (item: CatalogItem) => void }) {
+export function MovieCard({
+  item,
+  onPick,
+  onHover,
+}: {
+  item: CatalogItem;
+  onPick: (item: CatalogItem) => void;
+  onHover?: (item: CatalogItem | null) => void;
+}) {
   return (
-    <button type="button" onClick={() => onPick(item)} className="group text-left">
+    <button
+      type="button"
+      onClick={() => onPick(item)}
+      onMouseEnter={() => onHover?.(item)}
+      onMouseLeave={() => onHover?.(null)}
+      onFocus={() => onHover?.(item)}
+      onBlur={() => onHover?.(null)}
+      className="group text-left"
+    >
       <div className="poster-tile">
         {item.cover ? (
           <img src={item.cover} alt="" loading="lazy" referrerPolicy="no-referrer" />

@@ -80,7 +80,7 @@ export function SyncedPlayer({
   url: string | null;
   title: string;
   remoteState: PlaybackState | null;
-  onLocalChange: (playing: boolean, positionSeconds: number) => void;
+  onLocalChange: (playing: boolean, positionSeconds: number, durationSeconds?: number) => void;
   onClose?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -116,7 +116,7 @@ export function SyncedPlayer({
   const reportLocal = () => {
     const video = videoRef.current;
     if (!video || Date.now() < suppressUntilRef.current) return;
-    onLocalChange(!video.paused, video.currentTime);
+    onLocalChange(!video.paused, video.currentTime, Number.isFinite(video.duration) ? video.duration : undefined);
   };
 
   const handlePlayPause = () => {
@@ -172,6 +172,13 @@ export function SyncedPlayer({
     video.addEventListener("play", handlePlay);
     video.addEventListener("pause", handlePause);
     video.addEventListener("seeked", handleSeeked);
+    // A periodic heartbeat (independent of play/pause/seek events) keeps the
+    // server's watch-history position roughly fresh even during long
+    // uninterrupted playback, so closing the tab mid-movie still resumes
+    // close to where you actually were, not just at the last pause/seek.
+    const heartbeat = setInterval(() => {
+      if (!video.paused) reportLocal();
+    }, 15_000);
     return () => {
       video.removeEventListener("timeupdate", handleTimeUpdate);
       video.removeEventListener("loadedmetadata", handleLoadedMetadata);
@@ -179,6 +186,7 @@ export function SyncedPlayer({
       video.removeEventListener("play", handlePlay);
       video.removeEventListener("pause", handlePause);
       video.removeEventListener("seeked", handleSeeked);
+      clearInterval(heartbeat);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);

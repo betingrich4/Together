@@ -36,28 +36,63 @@ export interface ChatEntry {
   at: number;
 }
 
+/** A title either of you has watched together in this room, kept so you can
+ * both see "watched together" and resume exactly where you left off. Keyed
+ * by type+tmdbId+season+episode so re-watching/resuming the same episode
+ * updates the same entry instead of duplicating it. */
+export interface WatchHistoryEntry {
+  movie: SelectedMovie;
+  lastPositionSeconds: number;
+  /** Best known duration, so the UI can show "92% watched" — filled in by
+   * whichever client last reported a duration alongside playback. */
+  durationSeconds: number | null;
+  finished: boolean;
+  startedAt: number;
+  updatedAt: number;
+}
+
+/** A lightweight, non-persisted glimpse of what your partner is currently
+ * looking at in the browse dialog — never stored in room history, just
+ * relayed live so the other side can see "they're looking at…". */
+export interface BrowsingItem {
+  tmdbId: number;
+  type: MediaType;
+  title: string;
+  cover: string;
+}
+
 // ---- Client -> Server ----
 export type ClientMessage =
   | { type: "join"; name: string }
   | { type: "select-movie"; movie: SelectedMovie }
-  | { type: "start-watching" }
+  | { type: "start-watching"; resumeSeconds?: number }
   | { type: "leave-movie" }
-  | { type: "playback"; playing: boolean; positionSeconds: number }
+  | { type: "playback"; playing: boolean; positionSeconds: number; durationSeconds?: number }
   | { type: "chat"; text: string }
+  | { type: "browsing"; item: BrowsingItem | null }
   | { type: "ping" };
 
 // ---- Server -> Client ----
 export type ServerMessage =
-  | { type: "joined"; you: Participant; peer: Participant | null; full: boolean }
-  | { type: "peer-joined"; peer: Participant }
-  | { type: "peer-left" }
+  | { type: "joined"; you: Participant; peer: (Participant & { online: boolean }) | null; full: boolean }
+  | { type: "peer-online"; peer: Participant }
+  | { type: "peer-offline" }
   | { type: "room-closed"; reason: string }
   | { type: "movie-selected"; movie: SelectedMovie; by: string }
   | { type: "watch-start"; movie: SelectedMovie }
   | { type: "watch-end" }
   | { type: "playback"; state: PlaybackState }
   | { type: "chat"; entry: ChatEntry }
-  | { type: "sync"; movie: SelectedMovie | null; watching: boolean; playback: PlaybackState | null; chat: ChatEntry[] }
+  | { type: "partner-browsing"; item: BrowsingItem | null }
+  | { type: "history"; history: WatchHistoryEntry[] }
+  | {
+      type: "sync";
+      movie: SelectedMovie | null;
+      watching: boolean;
+      playback: PlaybackState | null;
+      chat: ChatEntry[];
+      history: WatchHistoryEntry[];
+    }
   | { type: "room-full" }
   | { type: "error"; message: string }
   | { type: "pong" };

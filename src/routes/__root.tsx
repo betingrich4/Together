@@ -47,12 +47,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Together — watch movies in sync" },
+      { title: "Movies 4U — watch movies in sync" },
       {
         name: "description",
-        content: "Create a room, pick a movie, and watch it together in real time with a friend — no matter the distance.",
+        content: "Link up with your partner and watch movies and shows together in real time, with synced playback and chat — no matter the distance.",
       },
-      { name: "theme-color", content: "#1c1530" },
+      { name: "theme-color", content: "#1a1430" },
     ],
     links: [
       { rel: "preconnect", href: "https://fonts.googleapis.com" },

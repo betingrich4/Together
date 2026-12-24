@@ -1,25 +1,32 @@
 import { DurableObject } from "cloudflare:workers";
 import type {
+  BrowsingItem,
   ChatEntry,
   ClientMessage,
   PlaybackState,
   SelectedMovie,
   ServerMessage,
+  WatchHistoryEntry,
 } from "@/lib/room-protocol";
 
 /**
  * A logical participant slot, keyed by the browser's stable `viewerId`
  * (see src/lib/identity.ts) — NOT by WebSocket. A page reload, a dropped
- * network connection while backgrounded (e.g. taking a phone call), or a
- * brief tab suspend all open a brand new WebSocket, but carry the same
+ * network connection, a closed tab, or an explicit "Reconnect" tap from the
+ * home screen all open a brand new WebSocket, but carry the same
  * `viewerId`, so they reclaim this same seat instead of registering as a
  * second person.
+ *
+ * Seats are permanent once claimed — there is no grace-window expiry that
+ * deletes the room any more (see the big comment on the class below for
+ * why). `connected` is just "is this person's socket live right now", for
+ * showing online/offline to the partner; it never causes data loss.
  */
 interface Seat {
   viewerId: string;
   name: string;
   connected: boolean;
-  /** ms timestamp of the most recent disconnect, while still inside its grace window. */
+  /** ms timestamp of the most recent disconnect — kept for "last seen", not for expiry. */
   disconnectedAt: number | null;
 }
 
@@ -29,37 +36,50 @@ interface RoomState {
   watching: boolean;
   playback: PlaybackState | null;
   chat: ChatEntry[];
+  history: WatchHistoryEntry[];
 }
 
-const MAX_CHAT = 100;
+const MAX_CHAT = 300;
+const MAX_HISTORY = 60;
 const MAX_PARTICIPANTS = 2;
 
-// How long a seat stays reserved after its socket drops before the room
-// gives up on it and closes for good. Long enough to survive a reload or a
-// short phone call interrupting the tab; short enough that a genuine
-// "my partner left" still resolves in a reasonable time.
-const GRACE_MS = 2 * 60 * 1000;
+function historyKey(movie: SelectedMovie): string {
+  return `${movie.type}:${movie.tmdbId}:${movie.season ?? 0}:${movie.episode ?? 0}`;
+}
 
 /**
  * One instance per room code. Holds the two participants' live WebSocket
  * connections plus the shared watch-together state (selected movie, whether
- * playback has started, the last known play/pause/position, and chat).
+ * playback has started, the last known play/pause/position, chat, and watch
+ * history) — all of it persisted indefinitely in Durable Object storage.
  *
- * Uses the WebSocket Hibernation API so an idle room (both peers just
- * watching, no messages) doesn't keep burning Worker CPU/duration — state is
- * restored from `ws.deserializeAttachment()` / durable storage on wake.
+ * Design note (replacing the old ephemeral model): rooms used to close and
+ * wipe themselves the moment either seat's grace window expired, so chat
+ * and watch history never survived a real disconnect. That's gone — a
+ * pairing with your partner is meant to be a standing thing you can always
+ * come back to via "Reconnect" (see routes/index.tsx and use-room.ts),
+ * complete with your shared history and chat log. So a disconnect now only
+ * flips `connected` to false and tells the peer "they just went offline" —
+ * it never deletes anything, and reconnecting (same browser, same
+ * viewerId, any time later) always just resumes this same room.
  *
- * Closing behavior: a dropped socket does NOT immediately end the room —
- * the owning seat is marked disconnected and gets a grace window (see
- * GRACE_MS) to reconnect with the same viewerId (reload, call, brief
- * network blip). Only once a seat's grace window actually expires without a
- * reconnect does the room close for both sides ("room-closed"), matching
- * the "if someone truly leaves, the other person's session ends too"
- * requirement — it's just no longer triggered by a reload.
+ * The only thing still capacity-limited is `seats.length` itself: once two
+ * distinct viewerIds have ever claimed this room's two seats, a third,
+ * never-seen-before viewerId is turned away (403) rather than bumping
+ * someone out — starting a *new* pairing means creating a *new* room code
+ * (see routes/index.tsx's "Create a new room" flow), not overwriting this
+ * one.
  */
 export class Room extends DurableObject {
   private readonly sessions: Map<WebSocket, string>; // ws -> viewerId
-  private state: RoomState = { seats: [], movie: null, watching: false, playback: null, chat: [] };
+  private state: RoomState = {
+    seats: [],
+    movie: null,
+    watching: false,
+    playback: null,
+    chat: [],
+    history: [],
+  };
   private loaded = false;
 
   constructor(ctx: DurableObjectState<Env>, env: Env) {
@@ -74,7 +94,10 @@ export class Room extends DurableObject {
   private async ensureLoaded() {
     if (this.loaded) return;
     const stored = await this.ctx.storage.get<RoomState>("state");
-    if (stored) this.state = stored;
+    if (stored) {
+      // Backfill for rooms persisted before `history` existed.
+      this.state = { ...stored, history: stored.history ?? [] };
+    }
     this.loaded = true;
   }
 
@@ -96,16 +119,44 @@ export class Room extends DurableObject {
     return undefined;
   }
 
-  private peerOf(ws: WebSocket): WebSocket | undefined {
-    for (const key of this.sessions.keys()) if (key !== ws) return key;
-    return undefined;
-  }
-
   private broadcast(message: ServerMessage, exclude?: WebSocket) {
     for (const ws of this.sessions.keys()) {
       if (ws === exclude) continue;
       this.send(ws, message);
     }
+  }
+
+  /** Returns true if this call just flipped an entry from not-finished to
+   * finished — the one history change worth pushing to clients immediately
+   * outside of the "leave-movie"/join paths, so the "Watched" badge shows
+   * up live for both of you rather than only after a reconnect. */
+  private recordHistory(movie: SelectedMovie, positionSeconds: number, durationSeconds: number | null): boolean {
+    const key = historyKey(movie);
+    const now = Date.now();
+    const finished = durationSeconds != null && durationSeconds > 0 && positionSeconds / durationSeconds >= 0.92;
+    const existing = this.state.history.find((h) => historyKey(h.movie) === key);
+    let justFinished = false;
+    if (existing) {
+      existing.movie = movie;
+      existing.lastPositionSeconds = positionSeconds;
+      if (durationSeconds != null) existing.durationSeconds = durationSeconds;
+      justFinished = finished && !existing.finished;
+      existing.finished = finished || existing.finished;
+      existing.updatedAt = now;
+    } else {
+      this.state.history.unshift({
+        movie,
+        lastPositionSeconds: positionSeconds,
+        durationSeconds,
+        finished,
+        startedAt: now,
+        updatedAt: now,
+      });
+      justFinished = finished;
+    }
+    this.state.history.sort((a, b) => b.updatedAt - a.updatedAt);
+    if (this.state.history.length > MAX_HISTORY) this.state.history.length = MAX_HISTORY;
+    return justFinished;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -154,7 +205,6 @@ export class Room extends DurableObject {
       this.state.seats.push({ viewerId, name: "", connected: true, disconnectedAt: null });
     }
     await this.persist();
-    await this.rescheduleAlarm();
 
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -184,7 +234,9 @@ export class Room extends DurableObject {
         this.send(ws, {
           type: "joined",
           you: { id: viewerId, name: seat.name },
-          peer: peerSeat?.name ? { id: peerSeat.viewerId, name: peerSeat.name } : null,
+          peer: peerSeat?.name
+            ? { id: peerSeat.viewerId, name: peerSeat.name, online: peerSeat.connected }
+            : null,
           full: this.state.seats.length >= MAX_PARTICIPANTS,
         });
         this.send(ws, {
@@ -193,12 +245,13 @@ export class Room extends DurableObject {
           watching: this.state.watching,
           playback: this.state.playback,
           chat: this.state.chat,
+          history: this.state.history,
         });
         // Tell the peer we're here — whether this is a brand new join or a
-        // reconnect after a reload/dropped call, from their side it looks
-        // the same: the other seat is back.
+        // reconnect after a reload/close/explicit "Reconnect" tap, from
+        // their side it looks the same: the other seat just came online.
         const peerWs = peerSeat ? this.liveWsFor(peerSeat.viewerId) : undefined;
-        if (peerWs) this.send(peerWs, { type: "peer-joined", peer: { id: viewerId, name: seat.name } });
+        if (peerWs) this.send(peerWs, { type: "peer-online", peer: { id: viewerId, name: seat.name } });
         break;
       }
       case "select-movie": {
@@ -210,17 +263,35 @@ export class Room extends DurableObject {
         break;
       }
       case "leave-movie": {
+        let historyChanged = false;
+        if (this.state.movie && this.state.playback) {
+          this.recordHistory(this.state.movie, this.state.playback.positionSeconds, null);
+          historyChanged = true;
+        }
         this.state.movie = null;
         this.state.watching = false;
         this.state.playback = null;
         await this.persist();
         this.broadcast({ type: "watch-end" });
+        // Push the freshly-updated history to both of you right away —
+        // without this, "Continue watching together" wouldn't appear until
+        // the next full reconnect (the only other time `history` is sent).
+        if (historyChanged) this.broadcast({ type: "history", history: this.state.history });
         break;
       }
       case "start-watching": {
         if (!this.state.movie) break;
+        // Never start a session alone — both people must be here (an
+        // explicit "no watching without a connected partner" rule, not
+        // just a UI nicety the server trusts blindly).
+        const peerSeat = this.state.seats.find((s) => s.viewerId !== viewerId);
+        if (!peerSeat || !peerSeat.connected) {
+          this.send(ws, { type: "error", message: "Your watch partner isn't connected yet." });
+          break;
+        }
+        const startAt = Math.max(0, msg.resumeSeconds ?? 0);
         this.state.watching = true;
-        this.state.playback = { playing: true, positionSeconds: 0, updatedAt: Date.now(), by: seat.name };
+        this.state.playback = { playing: true, positionSeconds: startAt, updatedAt: Date.now(), by: seat.name };
         await this.persist();
         this.broadcast({ type: "watch-start", movie: this.state.movie });
         this.broadcast({ type: "playback", state: this.state.playback });
@@ -235,8 +306,19 @@ export class Room extends DurableObject {
           by: seat.name,
         };
         this.state.playback = state;
+        let justFinished = false;
+        if (this.state.movie) {
+          justFinished = this.recordHistory(this.state.movie, state.positionSeconds, msg.durationSeconds ?? null);
+        }
         await this.persist();
         this.broadcast({ type: "playback", state }, ws);
+        if (justFinished) this.broadcast({ type: "history", history: this.state.history });
+        break;
+      }
+      case "browsing": {
+        const peerSeat = this.state.seats.find((s) => s.viewerId !== viewerId);
+        const peerWs = peerSeat ? this.liveWsFor(peerSeat.viewerId) : undefined;
+        if (peerWs) this.send(peerWs, { type: "partner-browsing", item: (msg.item ?? null) as BrowsingItem | null });
         break;
       }
       case "chat": {
@@ -283,54 +365,12 @@ export class Room extends DurableObject {
       await this.persist();
     }
 
-    // Don't nuke the room yet — just let the peer know this side dropped.
-    // It might be a reload, a backgrounded tab, or a phone call; the seat
-    // stays reserved until GRACE_MS passes without a reconnect (see alarm()).
+    // Just tell the peer this side went offline — the room, its movie,
+    // chat and history all stay exactly as they are. Reconnecting later
+    // (same viewerId, any time) reclaims this same seat and everything's
+    // still here.
     const peerSeat = this.state.seats.find((s) => s.viewerId !== viewerId);
     const peerWs = peerSeat ? this.liveWsFor(peerSeat.viewerId) : undefined;
-    if (peerWs) this.send(peerWs, { type: "peer-left" });
-
-    await this.rescheduleAlarm();
-  }
-
-  private async rescheduleAlarm() {
-    const deadlines = this.state.seats
-      .filter((s) => !s.connected && s.disconnectedAt)
-      .map((s) => s.disconnectedAt! + GRACE_MS);
-    if (deadlines.length === 0) {
-      await this.ctx.storage.deleteAlarm();
-      return;
-    }
-    await this.ctx.storage.setAlarm(Math.min(...deadlines));
-  }
-
-  async alarm(): Promise<void> {
-    await this.ensureLoaded();
-    const now = Date.now();
-    const expired = this.state.seats.some(
-      (s) => !s.connected && s.disconnectedAt !== null && now - s.disconnectedAt >= GRACE_MS,
-    );
-    if (expired) {
-      await this.finalizeClose("Your watch partner left the room.");
-    } else {
-      await this.rescheduleAlarm();
-    }
-  }
-
-  private async finalizeClose(reason: string) {
-    for (const ws of this.sessions.keys()) {
-      this.send(ws, { type: "room-closed", reason });
-      try {
-        ws.close(1000, "room-closed");
-      } catch {
-        /* already closing */
-      }
-    }
-    this.sessions.clear();
-    // Reset room state so a fresh pair joining the same code starts clean.
-    this.state = { seats: [], movie: null, watching: false, playback: null, chat: [] };
-    await this.ctx.storage.deleteAll();
-    await this.ctx.storage.deleteAlarm();
-    this.loaded = true;
+    if (peerWs) this.send(peerWs, { type: "peer-offline" });
   }
 }

@@ -1,35 +1,47 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  BrowsingItem,
   ChatEntry,
   ClientMessage,
   PlaybackState,
   SelectedMovie,
   ServerMessage,
+  WatchHistoryEntry,
 } from "./room-protocol";
-import { getViewerId } from "./identity";
+import { getViewerId, touchSavedRoom } from "./identity";
 
-export type RoomConnectionStatus = "connecting" | "open" | "closed" | "full" | "error";
+export type RoomConnectionStatus = "connecting" | "open" | "full" | "error";
 
 export interface RoomSnapshot {
   status: RoomConnectionStatus;
-  closedReason: string | null;
   you: { id: string; name: string } | null;
   peer: { id: string; name: string } | null;
+  /** Whether the peer's socket is live right now — distinct from `peer`
+   * existing at all: a partner you've ever paired with is remembered
+   * forever (see identity.ts), but may simply not be online this moment. */
+  peerOnline: boolean;
   movie: SelectedMovie | null;
   watching: boolean;
   playback: PlaybackState | null;
   chat: ChatEntry[];
+  history: WatchHistoryEntry[];
+  /** What the partner is currently looking at in the browse dialog, if anything. */
+  partnerBrowsing: BrowsingItem | null;
+  errorMessage: string | null;
 }
 
 const initialSnapshot: RoomSnapshot = {
   status: "connecting",
-  closedReason: null,
   you: null,
   peer: null,
+  peerOnline: false,
   movie: null,
   watching: false,
   playback: null,
   chat: [],
+  history: [],
+  partnerBrowsing: null,
+  errorMessage: null,
 };
 
 /**
@@ -38,17 +50,17 @@ const initialSnapshot: RoomSnapshot = {
  *
  * Every connection carries the browser's stable `viewerId` (localStorage,
  * see identity.ts) as a query param, so the Room Durable Object recognizes
- * "it's still me" across a page reload, a backgrounded tab, or a dropped
- * connection during a phone call, and reclaims the same seat instead of
- * treating it as a second person leaving/joining. Because of that, a
- * reconnect here is always safe to retry — only an explicit `room-closed`
- * from the server (the partner's seat actually expired, or this room never
- * existed for you) stops retrying.
+ * "it's still me" across a page reload, a dropped connection, or re-opening
+ * this room much later via "Reconnect" on the home screen, and reclaims the
+ * same seat (with all shared history/chat intact) instead of treating it as
+ * a second person leaving/joining. A dropped connection always retries —
+ * the room itself never expires or closes for either side any more (see
+ * durable-objects/room.ts) — except a room that's already full of two
+ * *other* people, which gives up after a few quick attempts.
  */
 export function useRoom(roomCode: string, name: string) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot>(initialSnapshot);
   const wsRef = useRef<WebSocket | null>(null);
-  const deliberateCloseRef = useRef(false);
   const attemptRef = useRef(0);
   const everOpenedRef = useRef(false);
 
@@ -59,7 +71,6 @@ export function useRoom(roomCode: string, name: string) {
 
   useEffect(() => {
     if (!roomCode || !name) return;
-    deliberateCloseRef.current = false;
 
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +89,7 @@ export function useRoom(roomCode: string, name: string) {
         everOpenedRef.current = true;
         send({ type: "join", name });
         setSnapshot((prev) => ({ ...prev, status: "open" }));
+        touchSavedRoom(roomCode);
       };
 
       ws.onmessage = (event) => {
@@ -89,15 +101,21 @@ export function useRoom(roomCode: string, name: string) {
         }
         setSnapshot((prev) => {
           switch (msg.type) {
-            case "joined":
-              return { ...prev, you: msg.you, peer: msg.peer, status: msg.full && !msg.peer ? "full" : prev.status };
-            case "peer-joined":
-              return { ...prev, peer: msg.peer };
-            case "peer-left":
-              return { ...prev, peer: null };
-            case "room-closed":
-              deliberateCloseRef.current = true;
-              return { ...prev, status: "closed", closedReason: msg.reason };
+            case "joined": {
+              if (msg.peer?.name) touchSavedRoom(roomCode, msg.peer.name);
+              return {
+                ...prev,
+                you: msg.you,
+                peer: msg.peer ? { id: msg.peer.id, name: msg.peer.name } : null,
+                peerOnline: msg.peer?.online ?? false,
+                status: msg.full && !msg.peer ? "full" : prev.status,
+              };
+            }
+            case "peer-online":
+              touchSavedRoom(roomCode, msg.peer.name);
+              return { ...prev, peer: msg.peer, peerOnline: true };
+            case "peer-offline":
+              return { ...prev, peerOnline: false };
             case "movie-selected":
               return { ...prev, movie: msg.movie, watching: false, playback: null };
             case "watch-start":
@@ -107,11 +125,24 @@ export function useRoom(roomCode: string, name: string) {
             case "playback":
               return { ...prev, playback: msg.state };
             case "chat":
-              return { ...prev, chat: [...prev.chat, msg.entry].slice(-200) };
+              return { ...prev, chat: [...prev.chat, msg.entry].slice(-500) };
+            case "partner-browsing":
+              return { ...prev, partnerBrowsing: msg.item };
+            case "history":
+              return { ...prev, history: msg.history };
             case "sync":
-              return { ...prev, movie: msg.movie, watching: msg.watching, playback: msg.playback, chat: msg.chat };
+              return {
+                ...prev,
+                movie: msg.movie,
+                watching: msg.watching,
+                playback: msg.playback,
+                chat: msg.chat,
+                history: msg.history,
+              };
             case "room-full":
               return { ...prev, status: "full" };
+            case "error":
+              return { ...prev, errorMessage: msg.message };
             default:
               return prev;
           }
@@ -120,23 +151,14 @@ export function useRoom(roomCode: string, name: string) {
 
       ws.onclose = () => {
         if (cancelled) return;
-        // A real "room-closed" (partner's seat actually expired, or the
-        // room doesn't exist) already set deliberateCloseRef — don't retry
-        // that. Everything else — a reload mid-flight, the tab losing its
-        // connection in the background during a call, a brief network
-        // drop — is worth retrying: the server holds this seat open for a
-        // couple of minutes (see GRACE_MS in room.ts) specifically so this
-        // keeps working and the user never gets kicked out over it.
-        if (deliberateCloseRef.current) return;
         // A connection that has never once succeeded (e.g. the room was
-        // already full of two other people, or the code doesn't exist)
-        // isn't a reconnect scenario — stop after a few quick tries instead
-        // of spinning forever.
+        // already full of two other people) isn't a reconnect scenario —
+        // stop after a few quick tries instead of spinning forever.
         if (!everOpenedRef.current && attemptRef.current >= 4) {
           setSnapshot((prev) => ({ ...prev, status: "full" }));
           return;
         }
-        setSnapshot((prev) => (prev.status === "closed" ? prev : { ...prev, status: "connecting" }));
+        setSnapshot((prev) => ({ ...prev, status: "connecting" }));
         const attempt = attemptRef.current++;
         const delay = Math.min(800 * 2 ** attempt, 5000);
         retryTimer = setTimeout(connect, delay);
@@ -150,7 +172,6 @@ export function useRoom(roomCode: string, name: string) {
     connect();
     return () => {
       cancelled = true;
-      deliberateCloseRef.current = true;
       if (retryTimer) clearTimeout(retryTimer);
       wsRef.current?.close();
       wsRef.current = null;
