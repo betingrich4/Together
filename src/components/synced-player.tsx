@@ -77,10 +77,15 @@ export interface NextEpisodeInfo {
   episode: number;
 }
 
-// Netflix shows the "Up next" card roughly as the end credits start, well
-// before the stream actually ends, so this window is intentionally wider
-// than "literally the last few seconds".
-const NEXT_UP_WINDOW_SECONDS = 30;
+// How long before the episode's true end the "Up next" card first becomes
+// eligible to show.
+const NEXT_UP_WINDOW_SECONDS = 15 * 60;
+// Dismissing the card (the X button) only snoozes it — it reappears on its
+// own after this long, same as a reminder, rather than staying gone for the
+// rest of the episode. It still won't come back once the episode is
+// actually about to end or has ended (nextFiredRef / onPlayNext already
+// fired by then).
+const DISMISS_SNOOZE_MS = 60_000;
 
 export function SyncedPlayer({
   url,
@@ -136,7 +141,12 @@ export function SyncedPlayer({
   const suppressUntilRef = useRef(0);
   const lastAppliedRemoteRef = useRef<PlaybackState | null>(null);
   const [showNextUp, setShowNextUp] = useState(false);
-  const [nextUpDismissed, setNextUpDismissed] = useState(false);
+  // A dismiss just snoozes the card — storing "snoozed until" as a plain
+  // ms-timestamp ref (not state) means the snooze check can run on every
+  // `timeupdate` tick without re-subscribing the video event listeners
+  // every time it changes, same pattern as the other "latest value" refs
+  // below.
+  const snoozedUntilRef = useRef(0);
   const nextFiredRef = useRef(false);
   // Read via refs inside the url-only video-wiring effect below, so the
   // "ended" listener always sees the latest nextEpisode/onPlayNext without
@@ -223,9 +233,15 @@ export function SyncedPlayer({
       const next = nextEpisodeRef.current;
       if (!next || nextFiredRef.current || !Number.isFinite(video.duration)) return;
       const remaining = video.duration - video.currentTime;
-      if (!nextUpDismissed && remaining <= NEXT_UP_WINDOW_SECONDS) setShowNextUp(true);
+      const snoozed = Date.now() < snoozedUntilRef.current;
+      if (snoozed) {
+        if (showNextUp) setShowNextUp(false);
+      } else if (remaining <= NEXT_UP_WINDOW_SECONDS) {
+        setShowNextUp(true);
+      }
       // Safety net: if we somehow reach the very end without "ended" firing
-      // (some streams stall just shy of duration), advance anyway.
+      // (some streams stall just shy of duration), advance anyway —
+      // regardless of snooze, since the episode is genuinely over.
       if (remaining <= 0.25) {
         nextFiredRef.current = true;
         onPlayNextRef.current?.();
@@ -276,14 +292,14 @@ export function SyncedPlayer({
       clearInterval(heartbeat);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, nextUpDismissed]);
+  }, [url, showNextUp]);
 
   // A new `url` means a new episode/title loaded (including after the
   // viewer themself advanced via this same card) — reset the "up next"
   // bookkeeping so it can fire again for the episode that just started.
   useEffect(() => {
     setShowNextUp(false);
-    setNextUpDismissed(false);
+    snoozedUntilRef.current = 0;
     nextFiredRef.current = false;
   }, [url]);
 
@@ -458,7 +474,7 @@ export function SyncedPlayer({
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
-                Up next · {Math.max(0, Math.ceil(duration - currentTime))}s
+                Up next · {formatTime(Math.max(0, duration - currentTime))} left
               </p>
               <p className="mt-0.5 line-clamp-2 text-sm font-semibold text-white">{nextEpisode.title}</p>
               <p className="text-xs text-white/60">
@@ -468,11 +484,12 @@ export function SyncedPlayer({
             <button
               type="button"
               onClick={() => {
-                setNextUpDismissed(true);
+                snoozedUntilRef.current = Date.now() + DISMISS_SNOOZE_MS;
                 setShowNextUp(false);
               }}
               className="h-6 w-6 shrink-0 self-start rounded-full text-white/50 transition hover:bg-white/10 hover:text-white"
               aria-label="Dismiss"
+              title="Dismiss for a minute"
             >
               <Icon name="fa-xmark" className="text-sm" />
             </button>
