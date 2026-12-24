@@ -98,16 +98,38 @@ function obj(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
-export async function discoverCatalog(
+// Unfiltered page fetch — used both by the public discoverCatalog() (which
+// filters to only playable titles before returning, for anything shown
+// directly to a user) and by fetchFullProviderList() below, which crawls
+// *every* page of the catalog to build the search/trending/categories
+// index. The crawl intentionally skips the playability check per item (it
+// would mean one stream-existence probe per title across ~9,500 titles,
+// which is too slow to do eagerly) — callers that show a bounded, final
+// list of results to a user (search, trending, categories) check
+// playability themselves on just that short list instead.
+async function discoverCatalogRaw(
   type: MediaType,
   page: number,
-  providerId = "8",
+  providerId: string,
 ): Promise<CatalogPage> {
-  return cached(`discover:${type}:${providerId}:${page}`, 600, async () => {
+  return cached(`discover-raw:${type}:${providerId}:${page}`, 600, async () => {
     const data = obj(
       await beraFetch("/api/movies/discover", { type, provider: providerId, page }),
     );
-    const results = Array.isArray(data.results) ? data.results : [];
+    const rawResults = Array.isArray(data.results) ? data.results : [];
+    const results = rawResults.map((raw) => {
+      const r = obj(raw);
+      return {
+        id: num(r.id),
+        tmdbId: num(r.tmdbId, num(r.id)),
+        title: str(r.title, "Untitled"),
+        type: (r.type === "tv" ? "tv" : "movie") as MediaType,
+        year: str(r.year),
+        rating: num(r.rating),
+        cover: str(r.cover),
+        description: str(r.description),
+      };
+    });
     return {
       provider: str(data.provider, "Unknown"),
       providerId: str(data.providerId, providerId),
@@ -115,20 +137,52 @@ export async function discoverCatalog(
       page: num(data.page, page),
       totalPages: num(data.totalPages, 1),
       totalResults: num(data.totalResults, 0),
-      results: results.map((raw) => {
-        const r = obj(raw);
-        return {
-          id: num(r.id),
-          tmdbId: num(r.tmdbId, num(r.id)),
-          title: str(r.title, "Untitled"),
-          type: (r.type === "tv" ? "tv" : "movie") as MediaType,
-          year: str(r.year),
-          rating: num(r.rating),
-          cover: str(r.cover),
-          description: str(r.description),
-        };
-      }),
+      results,
     };
+  });
+}
+
+export async function discoverCatalog(
+  type: MediaType,
+  page: number,
+  providerId = "8",
+): Promise<CatalogPage> {
+  const raw = await discoverCatalogRaw(type, page, providerId);
+  // BERA's own catalog carries plenty of titles with no backing video
+  // source at all — confirmed via its own stream-existence endpoint
+  // 404/502ing, even when the title otherwise looks fine (roughly half of
+  // any given page in testing). Checking every item on *this one page*
+  // before showing it means picking anything in the grid actually plays,
+  // instead of landing on "couldn't load a stream" after the fact. Each
+  // check is cached, so revisiting a page only pays this cost once.
+  const checked = await Promise.all(
+    raw.results.map(async (item) => ({ item, ok: await isPlayable(item.type, item.tmdbId) })),
+  );
+  return { ...raw, results: checked.filter((c) => c.ok).map((c) => c.item) };
+}
+
+// "Does this title actually stream" check. Checking `subject !== null` on
+// the detail call (cheaper) is NOT reliable on its own — BERA sometimes
+// matches a title to an unrelated/mismatched subject (subject present,
+// but still 502s on stream) — so the only trustworthy signal is calling
+// the real stream-existence endpoint BERA itself uses before playback.
+// Cached so a title already checked on one page/category isn't re-probed.
+export async function isPlayable(
+  type: MediaType,
+  tmdbId: number,
+  season?: number,
+  episode?: number,
+): Promise<boolean> {
+  return cached(`playable:${type}:${tmdbId}:${season ?? 0}:${episode ?? 0}`, 1800, async () => {
+    try {
+      const streams =
+        type === "movie"
+          ? await getMovieStream(tmdbId)
+          : await getTvStream(tmdbId, season ?? 1, episode ?? 1);
+      return streams.length > 0;
+    } catch {
+      return false;
+    }
   });
 }
 
@@ -222,6 +276,115 @@ export function tvPlayPath(
   return `/api/movies/play/tv/${tmdbId}/${season}/${episode}?quality=${quality}`;
 }
 
+// ---------------------------------------------------------------------
+// Trending / categories.
+//
+// BERA's `/api/movies/trending` and `/api/movies/lists/:slug` are real and
+// nicely curated, but every item they return is keyed by a `subjectId`
+// (moviebox's own id), not a TMDB id — and every subjectId-based detail,
+// stream, and download route is confirmed broken (502) upstream (same
+// issue as its free-text search). So a title named by `/trending` can't be
+// resolved to a stream through BERA's own subjectId routes.
+//
+// What does work: each of those items still carries a plain `title` +
+// `year`, which can be matched against our already-indexed, TMDB-backed
+// catalog (the same one `searchCatalog` builds from `discover`). A match
+// on title+year gives back a real tmdbId, which is then confirmed
+// genuinely playable with the same isPlayable() check used for browsing.
+// Titles with no catalog match, or whose match turns out unplayable, are
+// dropped rather than shown as dead ends.
+export interface NamedList {
+  title: string;
+  slug: string;
+  count: number;
+}
+
+export interface ListItem extends CatalogItem {
+  genre: string;
+}
+
+function normalizeTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, " ") // "[English]" language tags
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+async function resolveSubjectItemsToPlayable(
+  raw: Array<{ title: string; year: string; genre: string }>,
+): Promise<ListItem[]> {
+  const catalog = await getFullCatalogMerged();
+  const byKey = new Map<string, CatalogItem[]>();
+  for (const item of catalog) {
+    const key = normalizeTitle(item.title);
+    const bucket = byKey.get(key);
+    if (bucket) bucket.push(item);
+    else byKey.set(key, [item]);
+  }
+
+  const matched: Array<{ item: CatalogItem; genre: string }> = [];
+  const seen = new Set<string>();
+  for (const r of raw) {
+    const candidates = byKey.get(normalizeTitle(r.title));
+    if (!candidates?.length) continue;
+    const withYear = r.year ? candidates.find((c) => c.year === r.year) : undefined;
+    const item = withYear ?? candidates[0]!;
+    const key = `${item.type}-${item.tmdbId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matched.push({ item, genre: r.genre });
+  }
+
+  const checked = await Promise.all(
+    matched.map(async (m) => ({ ...m, ok: await isPlayable(m.item.type, m.item.tmdbId) })),
+  );
+  return checked.filter((c) => c.ok).map((c) => ({ ...c.item, genre: c.genre }));
+}
+
+export async function getTrending(): Promise<ListItem[]> {
+  return cached("trending", 900, async () => {
+    const data = obj(await beraFetch("/api/movies/trending"));
+    const raw = Array.isArray(data.results) ? data.results : [];
+    return resolveSubjectItemsToPlayable(
+      raw.map((r) => {
+        const o = obj(r);
+        return { title: str(o.title), year: str(o.year), genre: str(o.genre) };
+      }),
+    );
+  });
+}
+
+export async function getNamedLists(): Promise<NamedList[]> {
+  return cached("lists", 3600, async () => {
+    const data = obj(await beraFetch("/api/movies/lists"));
+    const raw = Array.isArray(data.lists) ? data.lists : [];
+    const seen = new Set<string>();
+    const lists: NamedList[] = [];
+    for (const entry of raw) {
+      const e = obj(entry);
+      const slug = str(e.slug);
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      lists.push({ title: str(e.title, slug), slug, count: num(e.count) });
+    }
+    return lists;
+  });
+}
+
+export async function getListItems(slug: string): Promise<ListItem[]> {
+  return cached(`list:${slug}`, 900, async () => {
+    const data = obj(await beraFetch(`/api/movies/lists/${encodeURIComponent(slug)}`));
+    const raw = Array.isArray(data.items) ? data.items : [];
+    return resolveSubjectItemsToPlayable(
+      raw.map((r) => {
+        const o = obj(r);
+        return { title: str(o.title), year: str(o.year), genre: str(o.genre) };
+      }),
+    );
+  });
+}
+
 export async function suggestTitles(q: string): Promise<string[]> {
   const data = obj(await beraFetch("/api/movies/suggest", { q }));
   return Array.isArray(data.suggestions) ? data.suggestions.map((s) => str(s)).filter(Boolean) : [];
@@ -250,7 +413,13 @@ async function fetchFullProviderList(
   providerId: string,
 ): Promise<CatalogItem[]> {
   return cached(`catalog-full:${type}:${providerId}`, 4 * 60 * 60, async () => {
-    const first = await discoverCatalog(type, 1, providerId);
+    // Deliberately unfiltered (discoverCatalogRaw, not discoverCatalog) —
+    // this crawls every page of the catalog to build the search/trending
+    // index, and checking playability on every one of ~9,500 titles
+    // upfront would mean that many stream-existence calls before the
+    // index is even ready. searchCatalog()/resolveSubjectItemsToPlayable()
+    // check playability only on the short final result list instead.
+    const first = await discoverCatalogRaw(type, 1, providerId);
     const all = [...first.results];
     const totalPages = Math.max(1, Math.min(first.totalPages, 500));
     let page = 2;
@@ -259,7 +428,7 @@ async function fetchFullProviderList(
       for (let i = 0; i < CATALOG_CONCURRENCY && page <= totalPages; i++, page++) batch.push(page);
       const pages = await Promise.all(
         batch.map((p) =>
-          discoverCatalog(type, p, providerId).catch(() => ({ results: [] as CatalogItem[] })),
+          discoverCatalogRaw(type, p, providerId).catch(() => ({ results: [] as CatalogItem[] })),
         ),
       );
       for (const p of pages) all.push(...p.results);
@@ -275,6 +444,16 @@ async function fetchFullProviderList(
   });
 }
 
+async function getFullCatalogMerged(type?: MediaType): Promise<CatalogItem[]> {
+  const types: MediaType[] = type ? [type] : ["movie", "tv"];
+  const lists = await Promise.all(
+    types.flatMap((t) => CATALOG_PROVIDERS.map((p) => fetchFullProviderList(t, p.id))),
+  );
+  const merged = new Map<string, CatalogItem>();
+  for (const list of lists) for (const item of list) merged.set(`${item.type}-${item.tmdbId}`, item);
+  return [...merged.values()];
+}
+
 export interface CatalogSearchResult {
   query: string;
   results: CatalogItem[];
@@ -285,19 +464,11 @@ export async function searchCatalog(
   query: string,
   type?: MediaType,
 ): Promise<CatalogSearchResult> {
-  const types: MediaType[] = type ? [type] : ["movie", "tv"];
-  const lists = await Promise.all(
-    types.flatMap((t) => CATALOG_PROVIDERS.map((p) => fetchFullProviderList(t, p.id))),
-  );
-  const merged = new Map<string, CatalogItem>();
-  let indexedTitles = 0;
-  for (const list of lists) {
-    indexedTitles += list.length;
-    for (const item of list) merged.set(`${item.type}-${item.tmdbId}`, item);
-  }
+  const merged = await getFullCatalogMerged(type);
+  const indexedTitles = merged.length;
 
   const needle = query.trim().toLowerCase();
-  const scored = [...merged.values()]
+  const scored = merged
     .map((item) => {
       const title = item.title.toLowerCase();
       let score = -1;
@@ -312,5 +483,12 @@ export async function searchCatalog(
     .slice(0, 60)
     .map((r) => r.item);
 
-  return { query, results: scored, indexedTitles };
+  // Only probe playability on this bounded, already-ranked shortlist (not
+  // the full ~9,500-title index) — same reasoning as discoverCatalog().
+  const checked = await Promise.all(
+    scored.map(async (item) => ({ item, ok: await isPlayable(item.type, item.tmdbId) })),
+  );
+  const results = checked.filter((c) => c.ok).map((c) => c.item);
+
+  return { query, results, indexedTitles };
 }

@@ -4,7 +4,10 @@ import {
   CATALOG_PROVIDERS,
   discoverCatalog,
   getDetail,
+  getListItems,
   getMovieStream,
+  getNamedLists,
+  getTrending,
   getTvStream,
   moviePlayPath,
   PLAY_QUALITIES,
@@ -127,3 +130,33 @@ export const getSuggestions = createServerFn({ method: "GET" })
 export const listProviders = createServerFn({ method: "GET" }).handler(async () => ({
   providers: CATALOG_PROVIDERS,
 }));
+
+// Trending + curated categories — see getTrending()/getListItems() in
+// movies.ts for why these have to be matched against our TMDB catalog
+// rather than played directly off BERA's subjectId-keyed responses.
+export const getTrendingTitles = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    return { items: await getTrending(), error: null };
+  } catch {
+    return { items: [], error: "Trending is temporarily unavailable." };
+  }
+});
+
+export const getCategories = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    return { lists: await getNamedLists(), error: null };
+  } catch {
+    return { lists: [], error: "Categories are temporarily unavailable." };
+  }
+});
+
+const listInput = z.object({ slug: z.string().trim().min(1).max(100) });
+export const getCategoryItems = createServerFn({ method: "GET" })
+  .validator((d: unknown) => listInput.parse(d))
+  .handler(async ({ data }) => {
+    try {
+      return { items: await getListItems(data.slug), error: null };
+    } catch {
+      return { items: [], error: "This category is temporarily unavailable." };
+    }
+  });

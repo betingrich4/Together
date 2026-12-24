@@ -219,7 +219,21 @@ function RoomPage() {
                 onClose={() => send({ type: "leave-movie" })}
               />
             ) : (
-              <EmptyState icon="fa-triangle-exclamation" title="Couldn't load a stream" hint={streamQuery.data?.error ?? "Try picking another title."} />
+              <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">
+                <Icon name="fa-triangle-exclamation" className="text-2xl text-muted-foreground" />
+                <p className="font-medium">Couldn't load a stream</p>
+                <p className="text-sm text-muted-foreground">{streamQuery.data?.error ?? "Try picking another title."}</p>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  <Button variant="secondary" onClick={() => send({ type: "leave-movie" })}>
+                    <Icon name="fa-arrow-left" />
+                    Back
+                  </Button>
+                  <Button onClick={() => setBrowserOpen(true)}>
+                    <Icon name="fa-magnifying-glass" />
+                    Pick another title
+                  </Button>
+                </div>
+              </div>
             )
           ) : movie ? (
             <div className="glass overflow-hidden">

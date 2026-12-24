@@ -202,9 +202,19 @@ export function SyncedPlayer({
 
   if (failed)
     return (
-      <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-lg bg-black p-6 text-center">
+      <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-lg bg-black p-6 text-center sm:rounded-2xl">
         <Icon name="fa-triangle-exclamation" className="text-2xl text-muted-foreground" />
         <p className="text-sm text-muted-foreground">This movie could not be played right now.</p>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="mt-1 inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
+          >
+            <Icon name="fa-arrow-left" />
+            Back
+          </button>
+        )}
       </div>
     );
 

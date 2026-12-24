@@ -1,9 +1,12 @@
 import { queryOptions } from "@tanstack/react-query";
 import {
   getCatalog,
+  getCategories,
+  getCategoryItems,
   getMovieDetail,
   getPlayableStream,
   getSuggestions,
+  getTrendingTitles,
   searchMovies,
 } from "./movies.functions";
 import type { MediaType } from "./room-protocol";
@@ -47,6 +50,28 @@ export const playableStreamQ = (
     staleTime: 0,
     gcTime: 0,
     enabled: tmdbId > 0,
+  });
+
+export const trendingQ = () =>
+  queryOptions({
+    queryKey: ["trending"],
+    queryFn: () => getTrendingTitles(),
+    staleTime: 10 * 60 * 1000,
+  });
+
+export const categoriesQ = () =>
+  queryOptions({
+    queryKey: ["categories"],
+    queryFn: () => getCategories(),
+    staleTime: 60 * 60 * 1000,
+  });
+
+export const categoryItemsQ = (slug: string) =>
+  queryOptions({
+    queryKey: ["category-items", slug],
+    queryFn: () => getCategoryItems({ data: { slug } }),
+    staleTime: 15 * 60 * 1000,
+    enabled: slug.length > 0,
   });
 
 export const suggestQ = (q: string) =>

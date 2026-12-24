@@ -4,8 +4,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Icon, SkeletonGrid, EmptyState } from "./ui-bits";
 import { MovieCard } from "./movie-card";
-import { catalogQ, catalogSearchQ } from "@/lib/movies.queries";
-import { CATALOG_PROVIDERS, type CatalogItem, type MediaType } from "@/lib/movies";
+import { catalogQ, catalogSearchQ, categoriesQ, categoryItemsQ, trendingQ } from "@/lib/movies.queries";
+import { CATALOG_PROVIDERS, type CatalogItem, type MediaType, type NamedList } from "@/lib/movies";
 
 // Debounce the search box so typing doesn't fire a request per keystroke —
 // the search query crawls/caches BERA's full catalog server-side (see
@@ -19,6 +19,106 @@ function useDebounced<T>(value: T, delayMs: number): T {
   return debounced;
 }
 
+type BrowseMode = "browse" | "trending" | "categories";
+
+function ModeTabs({ mode, onChange }: { mode: BrowseMode; onChange: (m: BrowseMode) => void }) {
+  const tabs: Array<{ id: BrowseMode; label: string; icon: string }> = [
+    { id: "browse", label: "Browse", icon: "fa-clapperboard" },
+    { id: "trending", label: "Trending", icon: "fa-fire" },
+    { id: "categories", label: "Categories", icon: "fa-layer-group" },
+  ];
+  return (
+    <div className="flex gap-1 rounded-full bg-secondary p-1">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          onClick={() => onChange(t.id)}
+          className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${mode === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+        >
+          <Icon name={t.icon} />
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TrendingGrid({ onPick }: { onPick: (item: CatalogItem) => void }) {
+  const { data, isLoading, isError } = useQuery(trendingQ());
+  const items = data?.items ?? [];
+  if (isLoading) return <SkeletonGrid count={12} />;
+  if (isError || items.length === 0)
+    return (
+      <EmptyState
+        icon="fa-circle-exclamation"
+        title="Nothing trending right now"
+        hint={data?.error ?? "Try again in a moment."}
+      />
+    );
+  return (
+    <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
+      {items.map((item) => (
+        <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} />
+      ))}
+    </div>
+  );
+}
+
+function CategoryList({
+  selected,
+  onSelect,
+}: {
+  selected: NamedList | null;
+  onSelect: (list: NamedList) => void;
+}) {
+  const { data, isLoading, isError } = useQuery(categoriesQ());
+  const lists = data?.lists ?? [];
+  if (isLoading)
+    return (
+      <div className="flex flex-wrap gap-2">
+        {Array.from({ length: 8 }).map((_, i) => (
+          <div key={i} className="shimmer h-8 w-24 rounded-full" />
+        ))}
+      </div>
+    );
+  if (isError || lists.length === 0)
+    return <EmptyState icon="fa-circle-exclamation" title="No categories available" hint={data?.error ?? undefined} />;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {lists.map((list) => (
+        <button
+          key={list.slug}
+          onClick={() => onSelect(list)}
+          className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${selected?.slug === list.slug ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground hover:text-foreground"}`}
+        >
+          {list.title}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CategoryGrid({ slug, onPick }: { slug: string; onPick: (item: CatalogItem) => void }) {
+  const { data, isLoading, isError } = useQuery(categoryItemsQ(slug));
+  const items = data?.items ?? [];
+  if (isLoading) return <SkeletonGrid count={12} />;
+  if (isError || items.length === 0)
+    return (
+      <EmptyState
+        icon="fa-circle-exclamation"
+        title="Nothing playable in this category yet"
+        hint={data?.error ?? "Try another category."}
+      />
+    );
+  return (
+    <div className="grid grid-cols-3 gap-3 sm:grid-cols-4 lg:grid-cols-5">
+      {items.map((item) => (
+        <MovieCard key={`${item.type}-${item.tmdbId}`} item={item} onPick={onPick} />
+      ))}
+    </div>
+  );
+}
+
 export function MovieBrowser({
   open,
   onOpenChange,
@@ -28,6 +128,8 @@ export function MovieBrowser({
   onOpenChange: (open: boolean) => void;
   onPick: (item: CatalogItem) => void;
 }) {
+  const [mode, setMode] = useState<BrowseMode>("browse");
+  const [category, setCategory] = useState<NamedList | null>(null);
   const [type, setType] = useState<MediaType>("movie");
   const [provider, setProvider] = useState<"8" | "11" | "283">("8");
   const [page, setPage] = useState(1);
@@ -35,8 +137,8 @@ export function MovieBrowser({
   const debouncedQuery = useDebounced(query, 350);
   const isSearching = debouncedQuery.trim().length > 1;
 
-  const browseQ = useQuery({ ...catalogQ(type, page, provider), enabled: !isSearching });
-  const searchQ = useQuery({ ...catalogSearchQ(debouncedQuery, type), enabled: isSearching });
+  const browseQ = useQuery({ ...catalogQ(type, page, provider), enabled: !isSearching && mode === "browse" });
+  const searchQ = useQuery({ ...catalogSearchQ(debouncedQuery, type), enabled: isSearching && mode === "browse" });
 
   const { data, isLoading, isError } = isSearching ? searchQ : browseQ;
   const results: CatalogItem[] = isSearching
@@ -51,13 +153,21 @@ export function MovieBrowser({
     setProvider(next);
     setPage(1);
   }
+  function switchMode(next: BrowseMode) {
+    setMode(next);
+    setQuery("");
+  }
 
   return (
     <Dialog
       open={open}
       onOpenChange={(v) => {
         onOpenChange(v);
-        if (!v) setQuery("");
+        if (!v) {
+          setQuery("");
+          setMode("browse");
+          setCategory(null);
+        }
       }}
     >
       <DialogContent className="max-h-[85vh] max-w-4xl overflow-hidden p-0">
@@ -70,18 +180,21 @@ export function MovieBrowser({
           </DialogHeader>
 
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3">
-            <div className="flex gap-1 rounded-full bg-secondary p-1">
-              {(["movie", "tv"] as const).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => switchType(t)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${type === t ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-                >
-                  {t === "movie" ? "Movies" : "TV Shows"}
-                </button>
-              ))}
-            </div>
-            {!isSearching && (
+            <ModeTabs mode={mode} onChange={switchMode} />
+            {mode === "browse" && (
+              <div className="flex gap-1 rounded-full bg-secondary p-1">
+                {(["movie", "tv"] as const).map((t) => (
+                  <button
+                    key={t}
+                    onClick={() => switchType(t)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${type === t ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+                  >
+                    {t === "movie" ? "Movies" : "TV Shows"}
+                  </button>
+                ))}
+              </div>
+            )}
+            {mode === "browse" && !isSearching && (
               <div className="flex gap-1 rounded-full bg-secondary p-1">
                 {CATALOG_PROVIDERS.map((p) => (
                   <button
@@ -94,22 +207,38 @@ export function MovieBrowser({
                 ))}
               </div>
             )}
-            <div className="relative ml-auto min-w-[12rem] flex-1 sm:flex-none">
-              <Icon
-                name="fa-magnifying-glass"
-                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground"
-              />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search every title…"
-                className="h-9 w-full rounded-full border border-input bg-background pl-8 pr-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-            </div>
+            {mode === "browse" && (
+              <div className="relative ml-auto min-w-[12rem] flex-1 sm:flex-none">
+                <Icon
+                  name="fa-magnifying-glass"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground"
+                />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search every title…"
+                  className="h-9 w-full rounded-full border border-input bg-background pl-8 pr-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+            )}
           </div>
 
+          {mode === "categories" && (
+            <div className="border-b border-border px-5 py-3">
+              <CategoryList selected={category} onSelect={setCategory} />
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto px-5 py-4">
-            {isLoading ? (
+            {mode === "trending" ? (
+              <TrendingGrid onPick={onPick} />
+            ) : mode === "categories" ? (
+              category ? (
+                <CategoryGrid slug={category.slug} onPick={onPick} />
+              ) : (
+                <EmptyState icon="fa-layer-group" title="Pick a category above" hint="We'll only show titles that actually play." />
+              )
+            ) : isLoading ? (
               <SkeletonGrid count={12} />
             ) : isError || !data || results.length === 0 ? (
               isSearching ? (
@@ -134,7 +263,7 @@ export function MovieBrowser({
             )}
           </div>
 
-          {!isSearching && (
+          {mode === "browse" && !isSearching && (
             <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-3">
               <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
                 <Icon name="fa-chevron-left" />
@@ -155,7 +284,7 @@ export function MovieBrowser({
               </Button>
             </div>
           )}
-          {isSearching && (
+          {mode === "browse" && isSearching && (
             <div className="border-t border-border px-5 py-3 text-center text-xs text-muted-foreground">
               Searching the full catalog — results may take a moment the first time.
             </div>
