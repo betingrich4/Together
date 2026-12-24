@@ -180,3 +180,91 @@ export async function suggestTitles(q: string): Promise<string[]> {
   const data = obj(await beraFetch("/api/movies/suggest", { q }));
   return Array.isArray(data.suggestions) ? data.suggestions.map((s) => str(s)).filter(Boolean) : [];
 }
+
+// ---------------------------------------------------------------------
+// Real cross-catalog search.
+//
+// BERA's text-search endpoint (`/api/movies/search?q=`) returns real
+// results, but every detail/stream route keyed by *its* subjectId is
+// confirmed broken (502) upstream — so those results can never actually
+// play. The only endpoints that both (a) accept pagination and (b) hand
+// back a TMDB id that *does* stream successfully are the per-provider
+// `discover` pages. `discover` has no query/title parameter at all (every
+// value we tried for q/query/title/search was silently ignored), so a
+// real "search my whole catalog" feature has to fetch the whole catalog
+// once and search locally. There are only ~9,500 titles across the three
+// providers with any breadth (8/11/283 — see CATALOG_PROVIDERS), so this
+// is cheap to keep warm: each provider's full list is paginated once and
+// cached for a few hours, then title search runs in memory against the
+// union of all three.
+const CATALOG_CONCURRENCY = 20;
+
+async function fetchFullProviderList(
+  type: MediaType,
+  providerId: string,
+): Promise<CatalogItem[]> {
+  return cached(`catalog-full:${type}:${providerId}`, 4 * 60 * 60, async () => {
+    const first = await discoverCatalog(type, 1, providerId);
+    const all = [...first.results];
+    const totalPages = Math.max(1, Math.min(first.totalPages, 500));
+    let page = 2;
+    while (page <= totalPages) {
+      const batch: number[] = [];
+      for (let i = 0; i < CATALOG_CONCURRENCY && page <= totalPages; i++, page++) batch.push(page);
+      const pages = await Promise.all(
+        batch.map((p) =>
+          discoverCatalog(type, p, providerId).catch(() => ({ results: [] as CatalogItem[] })),
+        ),
+      );
+      for (const p of pages) all.push(...p.results);
+    }
+    // de-dupe (discover pages can occasionally overlap across refreshes)
+    const seen = new Set<string>();
+    return all.filter((item) => {
+      const key = `${item.type}-${item.tmdbId}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  });
+}
+
+export interface CatalogSearchResult {
+  query: string;
+  results: CatalogItem[];
+  indexedTitles: number;
+}
+
+export async function searchCatalog(
+  query: string,
+  type?: MediaType,
+): Promise<CatalogSearchResult> {
+  const types: MediaType[] = type ? [type] : ["movie", "tv"];
+  const lists = await Promise.all(
+    types.flatMap((t) => CATALOG_PROVIDERS.map((p) => fetchFullProviderList(t, p.id))),
+  );
+  const merged = new Map<string, CatalogItem>();
+  let indexedTitles = 0;
+  for (const list of lists) {
+    indexedTitles += list.length;
+    for (const item of list) merged.set(`${item.type}-${item.tmdbId}`, item);
+  }
+
+  const needle = query.trim().toLowerCase();
+  const scored = [...merged.values()]
+    .map((item) => {
+      const title = item.title.toLowerCase();
+      let score = -1;
+      if (title === needle) score = 100;
+      else if (title.startsWith(needle)) score = 80;
+      else if (title.includes(needle)) score = 50;
+      else if (needle.split(/\s+/).every((word) => title.includes(word))) score = 20;
+      return { item, score };
+    })
+    .filter((r) => r.score >= 0)
+    .sort((a, b) => b.score - a.score || b.item.rating - a.item.rating)
+    .slice(0, 60)
+    .map((r) => r.item);
+
+  return { query, results: scored, indexedTitles };
+}

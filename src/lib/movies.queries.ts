@@ -1,5 +1,11 @@
 import { queryOptions } from "@tanstack/react-query";
-import { getCatalog, getMovieDetail, getPlayableStream, getSuggestions } from "./movies.functions";
+import {
+  getCatalog,
+  getMovieDetail,
+  getPlayableStream,
+  getSuggestions,
+  searchMovies,
+} from "./movies.functions";
 import type { MediaType } from "./room-protocol";
 
 export const catalogQ = (type: MediaType, page: number, provider: "8" | "11" | "283" = "8") =>
@@ -7,6 +13,18 @@ export const catalogQ = (type: MediaType, page: number, provider: "8" | "11" | "
     queryKey: ["catalog", type, provider, page],
     queryFn: () => getCatalog({ data: { type, page, provider } }),
     staleTime: 5 * 60 * 1000,
+  });
+
+// Real search across the full indexed catalog (not just the currently
+// loaded browse page) — see searchCatalog() in lib/movies.ts for why this
+// has to crawl+cache the full provider lists rather than call a live
+// search param on `discover` (BERA's discover endpoint ignores one).
+export const catalogSearchQ = (q: string, type?: MediaType) =>
+  queryOptions({
+    queryKey: ["catalog-search", q.trim().toLowerCase(), type ?? "all"],
+    queryFn: () => searchMovies({ data: { q, type } }),
+    staleTime: 60_000,
+    enabled: q.trim().length > 1,
   });
 
 export const movieDetailQ = (type: MediaType, tmdbId: number) =>

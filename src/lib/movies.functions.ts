@@ -6,6 +6,7 @@ import {
   getDetail,
   getMovieStream,
   getTvStream,
+  searchCatalog,
   suggestTitles,
 } from "./movies";
 import { signStreamToken } from "./stream-token";
@@ -71,6 +72,20 @@ export const getPlayableStream = createServerFn({ method: "GET" })
       return { streams: proxied, error: null };
     } catch {
       return { streams: [], error: "This title could not be streamed right now." };
+    }
+  });
+
+const searchInput = z.object({
+  q: z.string().trim().min(1).max(80),
+  type: mediaType.optional(),
+});
+export const searchMovies = createServerFn({ method: "GET" })
+  .validator((d: unknown) => searchInput.parse(d))
+  .handler(async ({ data }) => {
+    try {
+      return await searchCatalog(data.q, data.type);
+    } catch {
+      return { query: data.q, results: [], indexedTitles: 0, error: "Search is temporarily unavailable." };
     }
   });
 
