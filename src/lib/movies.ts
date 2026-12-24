@@ -6,11 +6,30 @@
 // playable stream — is via TMDB ids, reachable through:
 //   /api/movies/discover?type=movie|tv&provider=8|11|283&page=N   (browse)
 //   /api/movies/movie/:tmdbId      /api/movies/tv/:tmdbId          (detail)
-//   /api/movies/stream/movie/:tmdbId
+//   /api/movies/stream/movie/:tmdbId                               (exists? + CDN links — CDN is flaky)
 //   /api/movies/stream/tv/:tmdbId/:season/:episode
-// so the app is built "browse only" around these, with BERA's title
-// autocomplete (`/api/movies/suggest`) offered as a lightweight search-box
-// helper (titles only, not directly playable).
+//   /api/movies/play/:tmdbId?quality=    /api/movies/play/tv/:tmdbId/:s/:e?quality=
+//                                                                   (actual playback — reliable)
+// BERA's real free-text search (`/api/movies/search?q=`) does return rich
+// results, but every result is keyed by a `subjectId` (not a tmdbId) and
+// every subjectId-based detail/stream/play/download route is confirmed
+// broken (502) upstream — so those results can never be connected to a
+// working stream. Real "search anything" is instead built by crawling +
+// caching the full `discover` catalog (see searchCatalog() below) and
+// searching titles locally, since every result from `discover` already
+// carries a working tmdbId.
+//
+// Playback itself goes through `/api/movies/play/:tmdbId?quality=`
+// (and its `/play/tv/...` form), not the `url`s returned by
+// `/api/movies/stream/...`. Those `stream` URLs point at BERA's own CDN
+// (bcdnw.hakunaymatata.com) and have repeatedly 502'd in testing, while
+// `play` streams the video directly from BERA's own backend
+// (`vidnest-beta`/`hls-proxy`) and has been reliable in every test,
+// including for a few titles whose `stream` CDN links failed outright.
+// `stream` is still called once as an availability check (BERA 502s it
+// outright for titles with no matching source at all, e.g. some TV
+// entries), then `play` URLs are built directly without another BERA
+// round-trip — see movies.functions.ts.
 import { cached } from "./kv";
 import { beraFetch } from "./bera";
 
@@ -174,6 +193,33 @@ export async function getTvStream(
       codec: s.codec ? str(s.codec) : null,
     };
   });
+}
+
+// `/api/movies/stream/movie|tv/...` hands back direct URLs on BERA's
+// `bcdnw.hakunaymatata.com` CDN — those have repeatedly 502'd in testing
+// (rate-limited / flaky on this upstream CDN host). BERA also exposes a
+// `/api/movies/play/:tmdbId?quality=` route that streams the video bytes
+// itself (served from a `vidnest-beta`/`hls-proxy` backend) instead of
+// redirecting to that CDN, and it has been consistently reliable (200 OK
+// with real video bytes) in every test so far, including for titles whose
+// `stream` CDN links failed. There's no metadata call needed — the same
+// qualities BERA documents (1080/720/480/360) are requested directly as
+// query params, so this builds BERA-relative paths without an extra
+// round-trip; movies.functions.ts turns each into a same-origin proxied,
+// authenticated URL.
+export const PLAY_QUALITIES = ["1080", "720", "480", "360"] as const;
+
+export function moviePlayPath(tmdbId: number, quality: string): string {
+  return `/api/movies/play/${tmdbId}?quality=${quality}`;
+}
+
+export function tvPlayPath(
+  tmdbId: number,
+  season: number,
+  episode: number,
+  quality: string,
+): string {
+  return `/api/movies/play/tv/${tmdbId}/${season}/${episode}?quality=${quality}`;
 }
 
 export async function suggestTitles(q: string): Promise<string[]> {

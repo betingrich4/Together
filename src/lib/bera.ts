@@ -1,6 +1,8 @@
 // Low-level BERA Tech fetch helper: auth header, env var lookup (works both
 // in local Node dev and on Cloudflare Workers), and small JSON convenience.
-const BASE = "https://api.beratech.loc.cc";
+export const BERA_BASE_URL = "https://api.beratech.loc.cc";
+const BASE = BERA_BASE_URL;
+export const BERA_USER_AGENT = "TogetherApp/1.0";
 const cloudflareWorkersModule = "cloudflare:workers";
 type Env = Record<string, string | undefined>;
 let cfEnv: Env | null | undefined;

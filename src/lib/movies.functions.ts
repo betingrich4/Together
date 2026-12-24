@@ -6,9 +6,13 @@ import {
   getDetail,
   getMovieStream,
   getTvStream,
+  moviePlayPath,
+  PLAY_QUALITIES,
   searchCatalog,
   suggestTitles,
+  tvPlayPath,
 } from "./movies";
+import { BERA_BASE_URL, BERA_USER_AGENT, envVar } from "./bera";
 import { signStreamToken } from "./stream-token";
 
 const mediaType = z.enum(["movie", "tv"]);
@@ -56,18 +60,38 @@ export const getPlayableStream = createServerFn({ method: "GET" })
   .validator((d: unknown) => streamInput.parse(d))
   .handler(async ({ data }) => {
     try {
+      // `/api/movies/stream/...` is only used here as an existence check —
+      // it tells us whether BERA has a matching source at all (it 502s for
+      // titles with no subject, e.g. Lupin). Its own CDN URLs
+      // (bcdnw.hakunaymatata.com) have repeatedly 502'd in testing, so the
+      // actual playable URLs we hand to the client point at BERA's
+      // `/api/movies/play/:tmdbId?quality=` route instead, which streams
+      // the video directly and has been reliable every time it's been
+      // tested — see movies.ts for details.
       const streams =
         data.type === "movie"
           ? await getMovieStream(data.tmdbId)
           : await getTvStream(data.tmdbId, data.season ?? 1, data.episode ?? 1);
       if (!streams.length) return { streams: [], error: "No playable stream was found." };
-      // Rank by quality (higher p first) so the client can default to the best option.
-      const ranked = [...streams].sort((a, b) => (parseInt(b.quality) || 0) - (parseInt(a.quality) || 0));
+
+      const key = (await envVar("BERA_API_KEY")) || "";
+      const headers = { "x-api-key": key, "User-Agent": BERA_USER_AGENT };
       const proxied = await Promise.all(
-        ranked.map(async (s) => ({
-          ...s,
-          url: `/api/stream?token=${encodeURIComponent(await signStreamToken({ url: s.url }))}&type=${s.format === "hls" ? "hls" : "mp4"}`,
-        })),
+        PLAY_QUALITIES.map(async (quality) => {
+          const path =
+            data.type === "movie"
+              ? moviePlayPath(data.tmdbId, quality)
+              : tvPlayPath(data.tmdbId, data.season ?? 1, data.episode ?? 1, quality);
+          const url = new URL(path, BERA_BASE_URL).href;
+          const token = await signStreamToken({ url, headers });
+          return {
+            quality,
+            format: "mp4",
+            url: `/api/stream?token=${encodeURIComponent(token)}&type=mp4`,
+            size: null,
+            codec: null,
+          };
+        }),
       );
       return { streams: proxied, error: null };
     } catch {
