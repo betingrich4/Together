@@ -7,11 +7,14 @@
   "observability": {
     "enabled": true,
   },
-  "vars": {
-    // Local fallback only — set the real secret with:
-    //   wrangler secret put BERA_API_KEY
-    "BERA_API_KEY": "",
-  },
+  // BERA_API_KEY is intentionally NOT declared here. Plaintext values under
+  // `vars` are visible to anyone who can read this (committed) config file
+  // and show up in `wrangler deployments`/dashboard output. The key is a
+  // secret instead:
+  //   - Production: `wrangler secret put BERA_API_KEY` (stored encrypted by
+  //     Cloudflare, never written to this file or git).
+  //   - Local dev: `.dev.vars` (gitignored, see .dev.vars.example) — the
+  //     Cloudflare Vite plugin loads it automatically, no entry needed here.
   "durable_objects": {
     "bindings": [
       {

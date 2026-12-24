@@ -30,6 +30,11 @@ npx wrangler secret put BERA_API_KEY
 npm run deploy
 ```
 
+`BERA_API_KEY` is only ever a Cloudflare **secret** (`wrangler secret put`,
+encrypted at rest, never written to `wrangler.jsonc` or git) — it is never
+declared under `vars` in `wrangler.jsonc`. Locally, `.dev.vars` (gitignored)
+plays the same role; the Cloudflare Vite plugin loads it automatically.
+
 ## Notes on the movie API
 
 BERA's `subjectId`-based detail/download/stream routes (the ones its
