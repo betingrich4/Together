@@ -36,24 +36,24 @@
   --radius: 10px;
   /* Movies 4U theme: same structural polish as the 44football sibling
      project (tight glass cards, pill chips, border-glow hover, shimmer
-     skeletons) but a cinema-appropriate dark indigo-violet palette with a
-     warm coral/sunset primary — "you" gets coral, your partner gets a soft
-     teal accent throughout the room UI. */
-  --background: oklch(0.15 0.025 290);
-  --foreground: oklch(0.97 0.006 95);
-  --card: oklch(0.2 0.03 290);
-  --secondary: oklch(0.24 0.03 288);
-  --accent: oklch(0.285 0.04 286);
-  --muted-foreground: oklch(0.66 0.02 280);
-  --primary: oklch(0.74 0.19 35);
-  --primary-foreground: oklch(0.14 0.02 40);
-  --peer: oklch(0.78 0.13 190);
-  --border: oklch(1 0 0 / 0.085);
-  --glass-strong: oklch(0.15 0.025 290 / 0.96);
-  --live: oklch(0.65 0.22 25);
-  --gold: oklch(0.82 0.13 85);
+     skeletons) but a light background with a grass-green primary and a
+     warm gold/yellow accent — "you" gets green, your partner gets gold
+     throughout the room UI. */
+  --background: oklch(0.985 0.004 95);
+  --foreground: oklch(0.2 0.02 150);
+  --card: oklch(1 0 0);
+  --secondary: oklch(0.955 0.012 140);
+  --accent: oklch(0.93 0.025 120);
+  --muted-foreground: oklch(0.47 0.02 150);
+  --primary: oklch(0.6 0.19 145);
+  --primary-foreground: oklch(0.99 0.004 95);
+  --peer: oklch(0.72 0.16 85);
+  --border: oklch(0.2 0.02 150 / 0.1);
+  --glass-strong: oklch(1 0 0 / 0.92);
+  --live: oklch(0.6 0.22 25);
+  --gold: oklch(0.78 0.15 85);
   --shimmer: linear-gradient(90deg, var(--secondary), var(--accent), var(--secondary));
-  --hero-shade: linear-gradient(180deg, transparent 0%, oklch(0.11 0.02 290 / 0.75) 65%, oklch(0.11 0.02 290 / 0.98) 100%);
+  --hero-shade: linear-gradient(180deg, transparent 0%, oklch(0.985 0.004 95 / 0.8) 65%, oklch(0.985 0.004 95 / 0.98) 100%);
 }
 
 @layer base {
@@ -62,7 +62,7 @@
     letter-spacing: 0;
   }
   html {
-    color-scheme: dark;
+    color-scheme: light;
   }
   body {
     margin: 0;
@@ -119,7 +119,7 @@
   padding: 0 6px;
   border-radius: 10px;
   background: linear-gradient(135deg, var(--primary), var(--peer));
-  color: oklch(0.14 0.02 40);
+  color: oklch(0.99 0.004 95);
   font-size: 15px;
   font-weight: 900;
   font-style: italic;

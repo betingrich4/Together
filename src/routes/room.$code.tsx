@@ -6,13 +6,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { MovieBrowser } from "@/components/movie-browser";
 import { RoomChat } from "@/components/room-chat";
+import { FloatingChat } from "@/components/floating-chat";
 import { SyncedPlayer } from "@/components/synced-player";
 import { RelatedVideos } from "@/components/related-videos";
 import { getStoredName, setStoredName, touchSavedRoom } from "@/lib/identity";
 import { useRoom } from "@/lib/use-room";
 import { playableStreamQ } from "@/lib/movies.queries";
 import type { CatalogItem } from "@/lib/movies";
-import type { WatchHistoryEntry } from "@/lib/room-protocol";
+import type { ChatReplyPreview, WatchHistoryEntry } from "@/lib/room-protocol";
 
 export const Route = createFileRoute("/room/$code")({
   component: RoomPage,
@@ -431,10 +432,25 @@ function RoomPage() {
             peerName={snapshot.peer?.name ?? null}
             peerOnline={hasPartner}
             partnerBrowsing={snapshot.partnerBrowsing}
-            onSend={(text) => send({ type: "chat", text })}
+            onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
           />
         </aside>
       </div>
+
+      {/* While a movie is playing, the chat panel above sits far below a
+          tall player + related-videos row — reaching it means scrolling
+          down every time. A floating bubble keeps chat one tap away no
+          matter how far down the page you've scrolled. */}
+      {hasPartner && snapshot.watching && movie && (
+        <FloatingChat
+          chat={snapshot.chat}
+          youId={snapshot.you?.id ?? null}
+          peerName={snapshot.peer?.name ?? null}
+          peerOnline={hasPartner}
+          partnerBrowsing={snapshot.partnerBrowsing}
+          onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
+        />
+      )}
 
       <MovieBrowser
         open={browserOpen}

@@ -82,7 +82,7 @@ function Home() {
         className="pointer-events-none absolute inset-0 -z-10"
         style={{
           background:
-            "radial-gradient(60% 50% at 15% 10%, oklch(0.78 0.2 145 / 0.22), transparent), radial-gradient(55% 45% at 85% 85%, oklch(0.8 0.13 85 / 0.18), transparent)",
+            "radial-gradient(60% 50% at 15% 10%, oklch(0.6 0.19 145 / 0.14), transparent), radial-gradient(55% 45% at 85% 85%, oklch(0.78 0.15 85 / 0.16), transparent)",
         }}
       />
       <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6 py-16">

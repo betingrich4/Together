@@ -330,6 +330,15 @@ export class Room extends DurableObject {
           name: seat.name,
           text: value,
           at: Date.now(),
+          ...(msg.replyTo
+            ? {
+                replyTo: {
+                  id: String(msg.replyTo.id ?? ""),
+                  name: String(msg.replyTo.name ?? "").slice(0, 40),
+                  text: String(msg.replyTo.text ?? "").slice(0, 200),
+                },
+              }
+            : {}),
         };
         this.state.chat.push(entry);
         if (this.state.chat.length > MAX_CHAT) this.state.chat.shift();

@@ -28,12 +28,22 @@ export interface Participant {
   name: string;
 }
 
+/** A trimmed-down snapshot of the message being replied to — just enough to
+ * render a quoted preview, not a live reference (the original entry could
+ * scroll out of the kept chat window eventually). */
+export interface ChatReplyPreview {
+  id: string;
+  name: string;
+  text: string;
+}
+
 export interface ChatEntry {
   id: string;
   from: string;
   name: string;
   text: string;
   at: number;
+  replyTo?: ChatReplyPreview;
 }
 
 /** A title either of you has watched together in this room, kept so you can
@@ -68,7 +78,7 @@ export type ClientMessage =
   | { type: "start-watching"; resumeSeconds?: number }
   | { type: "leave-movie" }
   | { type: "playback"; playing: boolean; positionSeconds: number; durationSeconds?: number }
-  | { type: "chat"; text: string }
+  | { type: "chat"; text: string; replyTo?: ChatReplyPreview }
   | { type: "browsing"; item: BrowsingItem | null }
   | { type: "ping" };
 
