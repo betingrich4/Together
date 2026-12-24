@@ -149,6 +149,7 @@ function RoomPage() {
   const [browserOpen, setBrowserOpen] = useState(false);
   const [season, setSeason] = useState(1);
   const [episode, setEpisode] = useState(1);
+  const [relatedOpen, setRelatedOpen] = useState(true);
 
   useEffect(() => {
     const stored = getStoredName();
@@ -308,14 +309,20 @@ function RoomPage() {
                     send({ type: "playback", playing, positionSeconds, durationSeconds })
                   }
                   onClose={() => send({ type: "leave-movie" })}
+                  relatedVisible={relatedOpen}
+                  onToggleRelated={() => setRelatedOpen((v) => !v)}
                 />
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button variant="secondary" size="sm" onClick={() => setBrowserOpen(true)}>
                     <Icon name="fa-arrows-rotate" />
                     Choose another video
                   </Button>
+                  <Button variant="secondary" size="sm" onClick={() => setRelatedOpen((v) => !v)}>
+                    <Icon name={relatedOpen ? "fa-chevron-up" : "fa-chevron-down"} />
+                    {relatedOpen ? "Hide suggestions" : "Show suggestions"}
+                  </Button>
                 </div>
-                <RelatedVideos current={movie} onPick={pickMovie} />
+                {relatedOpen && <RelatedVideos current={movie} onPick={pickMovie} />}
               </>
             ) : (
               <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">

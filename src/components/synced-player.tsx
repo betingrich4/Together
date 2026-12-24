@@ -76,12 +76,21 @@ export function SyncedPlayer({
   remoteState,
   onLocalChange,
   onClose,
+  relatedVisible,
+  onToggleRelated,
 }: {
   url: string | null;
   title: string;
   remoteState: PlaybackState | null;
   onLocalChange: (playing: boolean, positionSeconds: number, durationSeconds?: number) => void;
   onClose?: () => void;
+  /** Whether the "related videos" / "choose another video" row below the
+   * player is currently shown. Surfaced as a button inside the player's own
+   * control bar (not just below it) so it stays reachable even when the
+   * player fills the whole screen in phone landscape, where everything
+   * below it is off-screen. */
+  relatedVisible?: boolean;
+  onToggleRelated?: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { failed } = useHlsSource(videoRef, url);
@@ -239,7 +248,7 @@ export function SyncedPlayer({
   return (
     <div
       ref={containerRef}
-      className="group relative aspect-video w-full overflow-hidden bg-black sm:rounded-2xl"
+      className="player-shell group relative aspect-video w-full overflow-hidden bg-black sm:rounded-2xl"
       onMouseMove={revealControls}
       onTouchStart={revealControls}
       onMouseLeave={() => {
@@ -253,6 +262,17 @@ export function SyncedPlayer({
       >
         <p className="min-w-0 truncate text-sm font-semibold text-white drop-shadow">{title}</p>
         <div className="flex shrink-0 items-center gap-1.5">
+          {onToggleRelated && (
+            <button
+              type="button"
+              onClick={onToggleRelated}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+              aria-label={relatedVisible ? "Hide suggestions" : "Show suggestions"}
+              title={relatedVisible ? "Hide suggestions" : "Show suggestions"}
+            >
+              <Icon name={relatedVisible ? "fa-eye-slash" : "fa-eye"} />
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleFullscreen}

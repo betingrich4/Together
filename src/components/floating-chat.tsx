@@ -43,7 +43,7 @@ export function FloatingChat({
   }, [chat.length, open]);
 
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col items-end gap-3 sm:bottom-6 sm:right-6">
+    <div className="floating-chat-root pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col items-end gap-3 sm:bottom-6 sm:right-6">
       {open && (
         <div className="pointer-events-auto h-[70vh] max-h-[520px] w-[92vw] max-w-sm overflow-hidden rounded-2xl shadow-2xl sm:w-96">
           <RoomChat
