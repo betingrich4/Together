@@ -212,13 +212,25 @@
     position: fixed;
     inset: 0;
     z-index: 40;
+    /* `vw`/`vh` are the *layout* viewport, which on phones stays sized as
+       if the address bar were visible even after it collapses on
+       rotate/scroll — that mismatch is exactly what forces a manual pinch
+       to "fit" the player to the real screen. `dvw`/`dvh` (dynamic
+       viewport units) track the actual visible area and resize live as
+       browser chrome shows/hides, so the player always truly fills the
+       screen without the viewer having to zoom. `vw`/`vh` stay as a
+       fallback for the rare browser without dvh support. */
     width: 100vw;
+    width: 100dvw;
     height: 100vh;
+    height: 100dvh;
     aspect-ratio: auto;
     border-radius: 0 !important;
   }
-  /* Keep the floating chat bubble reachable but out of the way of the
-     player's own bottom control bar in this cramped orientation. */
+  /* The floating chat now renders *inside* the player shell itself (see
+     `chatOverlay` on SyncedPlayer), so it stays visible and reachable in
+     this fixed-fullscreen layout instead of disappearing behind/outside
+     it — just repositioned a bit tighter for the cramped orientation. */
   .floating-chat-root {
     bottom: 8px !important;
     right: 8px !important;

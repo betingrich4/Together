@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { MovieBrowser } from "@/components/movie-browser";
 import { RoomChat } from "@/components/room-chat";
 import { FloatingChat } from "@/components/floating-chat";
-import { SyncedPlayer } from "@/components/synced-player";
+import { SyncedPlayer, type NextEpisodeInfo } from "@/components/synced-player";
 import { RelatedVideos } from "@/components/related-videos";
 import { getStoredName, setStoredName, touchSavedRoom } from "@/lib/identity";
 import { useRoom } from "@/lib/use-room";
@@ -181,6 +181,33 @@ function RoomPage() {
     );
   }, [movie, snapshot.history]);
 
+  // Netflix-style "Up next" only makes sense for a TV episode (not a
+  // movie) — we don't know the season's total episode count from either
+  // catalog source, so rather than guess a ceiling, just always offer
+  // "episode + 1"; if it turns out not to exist, the normal
+  // couldn't-load-a-stream fallback below the player handles that the
+  // same way picking a bad episode manually would.
+  const nextEpisode: NextEpisodeInfo | null = useMemo(() => {
+    if (!movie || movie.type !== "tv") return null;
+    return {
+      title: movie.title,
+      cover: movie.cover,
+      season: movie.season ?? 1,
+      episode: (movie.episode ?? 1) + 1,
+    };
+  }, [movie]);
+
+  function playNextEpisode() {
+    if (!movie || movie.type !== "tv" || !nextEpisode) return;
+    send({
+      type: "select-movie",
+      movie: { ...movie, season: nextEpisode.season, episode: nextEpisode.episode },
+    });
+    setSeason(nextEpisode.season);
+    setEpisode(nextEpisode.episode);
+    send({ type: "start-watching" });
+  }
+
   const hasPartner = Boolean(snapshot.peer && snapshot.peerOnline);
 
   const statusLabel = useMemo(() => {
@@ -290,7 +317,7 @@ function RoomPage() {
         )}
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_320px]">
+      <div className={`grid gap-5 ${hasPartner && snapshot.watching && movie ? "" : "lg:grid-cols-[1fr_320px]"}`}>
         <section className="min-w-0">
           {!hasPartner && !snapshot.watching && <WaitingForPartner code={code} />}
 
@@ -311,6 +338,18 @@ function RoomPage() {
                   onClose={() => send({ type: "leave-movie" })}
                   relatedVisible={relatedOpen}
                   onToggleRelated={() => setRelatedOpen((v) => !v)}
+                  nextEpisode={nextEpisode}
+                  onPlayNext={playNextEpisode}
+                  chatOverlay={
+                    <FloatingChat
+                      chat={snapshot.chat}
+                      youId={snapshot.you?.id ?? null}
+                      peerName={snapshot.peer?.name ?? null}
+                      peerOnline={hasPartner}
+                      partnerBrowsing={snapshot.partnerBrowsing}
+                      onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
+                    />
+                  }
                 />
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Button variant="secondary" size="sm" onClick={() => setBrowserOpen(true)}>
@@ -432,32 +471,23 @@ function RoomPage() {
           )}
         </section>
 
-        <aside className="min-h-[420px] lg:min-h-0">
-          <RoomChat
-            chat={snapshot.chat}
-            youId={snapshot.you?.id ?? null}
-            peerName={snapshot.peer?.name ?? null}
-            peerOnline={hasPartner}
-            partnerBrowsing={snapshot.partnerBrowsing}
-            onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
-          />
-        </aside>
+        {/* The sidebar chat is only useful before/without an active player —
+            once a movie is playing, the floating chat docked inside the
+            player itself (chatOverlay above) covers the same need without
+            a second, redundant chat panel sitting under the video. */}
+        {!(hasPartner && snapshot.watching && movie) && (
+          <aside className="min-h-[420px] lg:min-h-0">
+            <RoomChat
+              chat={snapshot.chat}
+              youId={snapshot.you?.id ?? null}
+              peerName={snapshot.peer?.name ?? null}
+              peerOnline={hasPartner}
+              partnerBrowsing={snapshot.partnerBrowsing}
+              onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
+            />
+          </aside>
+        )}
       </div>
-
-      {/* While a movie is playing, the chat panel above sits far below a
-          tall player + related-videos row — reaching it means scrolling
-          down every time. A floating bubble keeps chat one tap away no
-          matter how far down the page you've scrolled. */}
-      {hasPartner && snapshot.watching && movie && (
-        <FloatingChat
-          chat={snapshot.chat}
-          youId={snapshot.you?.id ?? null}
-          peerName={snapshot.peer?.name ?? null}
-          peerOnline={hasPartner}
-          partnerBrowsing={snapshot.partnerBrowsing}
-          onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
-        />
-      )}
 
       <MovieBrowser
         open={browserOpen}

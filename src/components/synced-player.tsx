@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./ui-bits";
 import type { PlaybackState } from "@/lib/room-protocol";
 
@@ -70,6 +70,18 @@ const DRIFT_TOLERANCE_SECONDS = 1.5;
  * it. A short `suppressRef` window stops our own remote-applied seeks from
  * re-triggering another outgoing broadcast ("echo").
  */
+export interface NextEpisodeInfo {
+  title: string;
+  cover: string;
+  season: number;
+  episode: number;
+}
+
+// Netflix shows the "Up next" card roughly as the end credits start, well
+// before the stream actually ends, so this window is intentionally wider
+// than "literally the last few seconds".
+const NEXT_UP_WINDOW_SECONDS = 30;
+
 export function SyncedPlayer({
   url,
   title,
@@ -78,6 +90,9 @@ export function SyncedPlayer({
   onClose,
   relatedVisible,
   onToggleRelated,
+  nextEpisode,
+  onPlayNext,
+  chatOverlay,
 }: {
   url: string | null;
   title: string;
@@ -91,6 +106,23 @@ export function SyncedPlayer({
    * below it is off-screen. */
   relatedVisible?: boolean;
   onToggleRelated?: () => void;
+  /** The episode that follows the one currently playing, if this is a TV
+   * show and there is one to advance to — drives the Netflix-style "Up
+   * next" card that appears near the end of playback. Omit/null for movies
+   * (there's no "next episode" to advance to). */
+  nextEpisode?: NextEpisodeInfo | null;
+  /** Advance to `nextEpisode` — called both when the countdown reaches zero
+   * and when the viewer taps "Play now". Whichever partner's player fires
+   * this first drives both of you to the next episode, since it's just the
+   * normal select-movie + start-watching room messages underneath. */
+  onPlayNext?: () => void;
+  /** Rendered inside this player's own shell (not as a page-level sibling)
+   * so it stays part of the same subtree when the shell goes into the
+   * browser's native Fullscreen mode, or into the fixed-position phone
+   * landscape "immersive" layout — content outside that subtree gets
+   * visually hidden by the browser in true fullscreen, which is why the
+   * floating chat used to disappear on rotate. */
+  chatOverlay?: ReactNode;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { failed } = useHlsSource(videoRef, url);
@@ -103,6 +135,19 @@ export function SyncedPlayer({
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const suppressUntilRef = useRef(0);
   const lastAppliedRemoteRef = useRef<PlaybackState | null>(null);
+  const [showNextUp, setShowNextUp] = useState(false);
+  const [nextUpDismissed, setNextUpDismissed] = useState(false);
+  const nextFiredRef = useRef(false);
+  // Read via refs inside the url-only video-wiring effect below, so the
+  // "ended" listener always sees the latest nextEpisode/onPlayNext without
+  // having to tear down and rebuild all the other video listeners whenever
+  // either prop reference changes.
+  const nextEpisodeRef = useRef(nextEpisode);
+  const onPlayNextRef = useRef(onPlayNext);
+  useEffect(() => {
+    nextEpisodeRef.current = nextEpisode;
+    onPlayNextRef.current = onPlayNext;
+  });
 
   const formatTime = (seconds: number) => {
     if (!Number.isFinite(seconds)) return "0:00";
@@ -163,7 +208,29 @@ export function SyncedPlayer({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    const handleTimeUpdate = () => setCurrentTime(video.currentTime);
+    const handleTimeUpdate = () => {
+      setCurrentTime(video.currentTime);
+      // Netflix-style "Up next" — surface it once we're within the final
+      // stretch of a TV episode that actually has a follow-up (roughly
+      // when the credits would start), same spirit as the
+      // fullscreen/related-videos toggles: reachable without depending on
+      // anything below the player. Movies (no nextEpisode) never trigger
+      // this. The card's own countdown is derived straight from the
+      // video's real remaining time (below, in render) rather than a
+      // separate timer, so it starts ticking the instant the card appears
+      // and always matches actual playback — including if the viewer
+      // scrubs around while it's showing.
+      const next = nextEpisodeRef.current;
+      if (!next || nextFiredRef.current || !Number.isFinite(video.duration)) return;
+      const remaining = video.duration - video.currentTime;
+      if (!nextUpDismissed && remaining <= NEXT_UP_WINDOW_SECONDS) setShowNextUp(true);
+      // Safety net: if we somehow reach the very end without "ended" firing
+      // (some streams stall just shy of duration), advance anyway.
+      if (remaining <= 0.25) {
+        nextFiredRef.current = true;
+        onPlayNextRef.current?.();
+      }
+    };
     const handleLoadedMetadata = () => setDuration(video.duration);
     const handleDurationChange = () => setDuration(video.duration);
     const handlePlay = () => {
@@ -175,12 +242,22 @@ export function SyncedPlayer({
       reportLocal();
     };
     const handleSeeked = () => reportLocal();
+    const handleEnded = () => {
+      // If the episode runs out before the countdown window even showed
+      // (e.g. a short cold-open-less episode), jump straight to the next
+      // one rather than leaving a dead paused frame.
+      if (nextEpisodeRef.current && !nextFiredRef.current) {
+        nextFiredRef.current = true;
+        onPlayNextRef.current?.();
+      }
+    };
     video.addEventListener("timeupdate", handleTimeUpdate);
     video.addEventListener("loadedmetadata", handleLoadedMetadata);
     video.addEventListener("durationchange", handleDurationChange);
     video.addEventListener("play", handlePlay);
     video.addEventListener("pause", handlePause);
     video.addEventListener("seeked", handleSeeked);
+    video.addEventListener("ended", handleEnded);
     // A periodic heartbeat (independent of play/pause/seek events) keeps the
     // server's watch-history position roughly fresh even during long
     // uninterrupted playback, so closing the tab mid-movie still resumes
@@ -195,9 +272,19 @@ export function SyncedPlayer({
       video.removeEventListener("play", handlePlay);
       video.removeEventListener("pause", handlePause);
       video.removeEventListener("seeked", handleSeeked);
+      video.removeEventListener("ended", handleEnded);
       clearInterval(heartbeat);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [url, nextUpDismissed]);
+
+  // A new `url` means a new episode/title loaded (including after the
+  // viewer themself advanced via this same card) — reset the "up next"
+  // bookkeeping so it can fire again for the episode that just started.
+  useEffect(() => {
+    setShowNextUp(false);
+    setNextUpDismissed(false);
+    nextFiredRef.current = false;
   }, [url]);
 
   // Apply incoming remote state (from the partner, relayed by the Room DO).
@@ -354,6 +441,57 @@ export function SyncedPlayer({
           </span>
         </div>
       </div>
+
+      {showNextUp && nextEpisode && (
+        // Anchored above the floating-chat bubble (also bottom-right) so
+        // the two never overlap when both happen to be visible at once.
+        <div className="absolute bottom-20 right-4 z-40 w-[min(90vw,320px)] overflow-hidden rounded-xl bg-[#121212] shadow-2xl ring-1 ring-white/10 sm:bottom-24 sm:right-6">
+          <div className="flex gap-3 p-3">
+            <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-md bg-black">
+              {nextEpisode.cover ? (
+                <img src={nextEpisode.cover} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center">
+                  <Icon name="fa-tv" className="text-muted-foreground" />
+                </div>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
+                Up next · {Math.max(0, Math.ceil(duration - currentTime))}s
+              </p>
+              <p className="mt-0.5 line-clamp-2 text-sm font-semibold text-white">{nextEpisode.title}</p>
+              <p className="text-xs text-white/60">
+                Season {nextEpisode.season} · Episode {nextEpisode.episode}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setNextUpDismissed(true);
+                setShowNextUp(false);
+              }}
+              className="h-6 w-6 shrink-0 self-start rounded-full text-white/50 transition hover:bg-white/10 hover:text-white"
+              aria-label="Dismiss"
+            >
+              <Icon name="fa-xmark" className="text-sm" />
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              nextFiredRef.current = true;
+              onPlayNextRef.current?.();
+            }}
+            className="flex w-full items-center justify-center gap-2 bg-primary py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
+          >
+            <Icon name="fa-play" />
+            Play now
+          </button>
+        </div>
+      )}
+
+      {chatOverlay}
     </div>
   );
 }
