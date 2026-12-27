@@ -1,8 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useState, useMemo, useEffect } from "react";
+import { useState, useEffect } from "react";
 import { AppLayout } from "@/components/app-layout";
 import { Input } from "@/components/ui/input";
 import { Icon } from "@/components/ui-bits";
+import { searchMovies } from "@/lib/movies.functions";
+import type { CatalogItem } from "@/lib/movies";
+import { Link } from "@tanstack/react-router";
 
 // @ts-ignore
 export const Route = createFileRoute("/search")({
@@ -11,24 +14,31 @@ export const Route = createFileRoute("/search")({
 
 function SearchPage() {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<any[]>([]);
+  const [results, setResults] = useState<CatalogItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [searched, setSearched] = useState(false);
 
-  // Debounce search
   useEffect(() => {
     if (!query.trim()) {
       setResults([]);
+      setSearched(false);
       return;
     }
-    const timer = setTimeout(() => {
-      // TODO: Call search server function here
-      // For now, mock results
-      setResults(
-        [...Array(12)].map((_, i) => ({
-          id: i,
-          title: `Result ${i + 1}`,
-        }))
-      );
-    }, 350);
+
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      setSearched(true);
+      try {
+        const res = await searchMovies({ q: query.trim() });
+        setResults(res.results);
+      } catch (err) {
+        console.error("Search failed:", err);
+        setResults([]);
+      } finally {
+        setLoading(false);
+      }
+    }, 300);
+
     return () => clearTimeout(timer);
   }, [query]);
 
@@ -36,7 +46,7 @@ function SearchPage() {
     <AppLayout>
       <div className="space-y-8">
         {/* Search input */}
-        <div className="max-w-2xl">
+        <div className="max-w-2xl mx-auto w-full">
           <Input
             type="text"
             placeholder="Search movies and shows..."
@@ -48,27 +58,47 @@ function SearchPage() {
         </div>
 
         {/* Results or empty state */}
-        {!query.trim() ? (
+        {!searched ? (
           <div className="text-center py-16">
-            <Icon name="fa-magnifying-glass" className="text-4xl text-muted-foreground mb-4" />
-            <p className="text-muted-foreground">Start typing to search for movies and shows</p>
+            <Icon name="fa-magnifying-glass" className="text-6xl text-muted-foreground mb-4" />
+            <p className="text-muted-foreground text-lg">Start typing to search for movies and shows</p>
+          </div>
+        ) : loading ? (
+          <div className="text-center py-16">
+            <Icon name="fa-spinner" className="text-4xl text-muted-foreground animate-spin mb-4" />
+            <p className="text-muted-foreground">Searching...</p>
           </div>
         ) : results.length === 0 ? (
           <div className="text-center py-16">
-            <Icon name="fa-inbox" className="text-4xl text-muted-foreground mb-4" />
-            <p className="text-muted-foreground">No results found for "{query}"</p>
+            <Icon name="fa-inbox" className="text-6xl text-muted-foreground mb-4" />
+            <p className="text-muted-foreground text-lg">No results found for "{query}"</p>
+            <p className="text-muted-foreground text-sm mt-2">Try a different search term</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
             {results.map((item) => (
-              <div
-                key={item.id}
-                className="aspect-video bg-secondary rounded-lg flex items-center justify-center text-muted-foreground cursor-pointer hover:ring-2 hover:ring-accent transition-all"
-              >
-                <Icon name="fa-film" className="text-2xl" />
-              </div>
+              <Link key={item.tmdbId} to={`/title/${item.type}/${item.tmdbId}` as any}>
+                <div className="aspect-video bg-secondary rounded-lg overflow-hidden cursor-pointer hover:ring-2 hover:ring-accent transition-all group">
+                  {item.cover && (
+                    <img
+                      src={item.cover}
+                      alt={item.title}
+                      className="w-full h-full object-cover group-hover:scale-110 transition-transform"
+                    />
+                  )}
+                  <div className="inset-0 bg-hero-shade flex items-end p-2">
+                    <p className="text-xs font-semibold line-clamp-2 text-foreground">{item.title}</p>
+                  </div>
+                </div>
+              </Link>
             ))}
           </div>
+        )}
+
+        {searched && !loading && results.length > 0 && (
+          <p className="text-center text-muted-foreground text-sm">
+            Showing {results.length} results for "{query}"
+          </p>
         )}
       </div>
     </AppLayout>
