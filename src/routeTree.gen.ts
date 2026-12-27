@@ -10,13 +10,38 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as MoviesRouteImport } from './routes/movies'
+import { Route as MyListRouteImport } from './routes/my-list'
+import { Route as SearchRouteImport } from './routes/search'
+import { Route as TvRouteImport } from './routes/tv'
 import { Route as ApiStreamRouteImport } from './routes/api/stream'
 import { Route as RoomCodeRouteImport } from './routes/room.$code'
 import { Route as ApiRoomRoomIdRouteImport } from './routes/api/room.$roomId'
+import { Route as TitleTypeIdRouteImport } from './routes/title.$type.$id'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MoviesRoute = MoviesRouteImport.update({
+  id: '/movies',
+  path: '/movies',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MyListRoute = MyListRouteImport.update({
+  id: '/my-list',
+  path: '/my-list',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SearchRoute = SearchRouteImport.update({
+  id: '/search',
+  path: '/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TvRoute = TvRouteImport.update({
+  id: '/tv',
+  path: '/tv',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiStreamRoute = ApiStreamRouteImport.update({
@@ -34,39 +59,92 @@ const ApiRoomRoomIdRoute = ApiRoomRoomIdRouteImport.update({
   path: '/api/room/$roomId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const TitleTypeIdRoute = TitleTypeIdRouteImport.update({
+  id: '/title/$type/$id',
+  path: '/title/$type/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/movies': typeof MoviesRoute
+  '/my-list': typeof MyListRoute
+  '/search': typeof SearchRoute
+  '/tv': typeof TvRoute
   '/api/stream': typeof ApiStreamRoute
   '/room/$code': typeof RoomCodeRoute
   '/api/room/$roomId': typeof ApiRoomRoomIdRoute
+  '/title/$type/$id': typeof TitleTypeIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/movies': typeof MoviesRoute
+  '/my-list': typeof MyListRoute
+  '/search': typeof SearchRoute
+  '/tv': typeof TvRoute
   '/api/stream': typeof ApiStreamRoute
   '/room/$code': typeof RoomCodeRoute
   '/api/room/$roomId': typeof ApiRoomRoomIdRoute
+  '/title/$type/$id': typeof TitleTypeIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/movies': typeof MoviesRoute
+  '/my-list': typeof MyListRoute
+  '/search': typeof SearchRoute
+  '/tv': typeof TvRoute
   '/api/stream': typeof ApiStreamRoute
   '/room/$code': typeof RoomCodeRoute
   '/api/room/$roomId': typeof ApiRoomRoomIdRoute
+  '/title/$type/$id': typeof TitleTypeIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/stream' | '/room/$code' | '/api/room/$roomId'
+  fullPaths:
+    | '/'
+    | '/movies'
+    | '/my-list'
+    | '/search'
+    | '/tv'
+    | '/api/stream'
+    | '/room/$code'
+    | '/api/room/$roomId'
+    | '/title/$type/$id'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/stream' | '/room/$code' | '/api/room/$roomId'
-  id: '__root__' | '/' | '/api/stream' | '/room/$code' | '/api/room/$roomId'
+  to:
+    | '/'
+    | '/movies'
+    | '/my-list'
+    | '/search'
+    | '/tv'
+    | '/api/stream'
+    | '/room/$code'
+    | '/api/room/$roomId'
+    | '/title/$type/$id'
+  id:
+    | '__root__'
+    | '/'
+    | '/movies'
+    | '/my-list'
+    | '/search'
+    | '/tv'
+    | '/api/stream'
+    | '/room/$code'
+    | '/api/room/$roomId'
+    | '/title/$type/$id'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  MoviesRoute: typeof MoviesRoute
+  MyListRoute: typeof MyListRoute
+  SearchRoute: typeof SearchRoute
+  TvRoute: typeof TvRoute
   ApiStreamRoute: typeof ApiStreamRoute
   RoomCodeRoute: typeof RoomCodeRoute
   ApiRoomRoomIdRoute: typeof ApiRoomRoomIdRoute
+  TitleTypeIdRoute: typeof TitleTypeIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -76,6 +154,34 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/movies': {
+      id: '/movies'
+      path: '/movies'
+      fullPath: '/movies'
+      preLoaderRoute: typeof MoviesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/my-list': {
+      id: '/my-list'
+      path: '/my-list'
+      fullPath: '/my-list'
+      preLoaderRoute: typeof MyListRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/search': {
+      id: '/search'
+      path: '/search'
+      fullPath: '/search'
+      preLoaderRoute: typeof SearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tv': {
+      id: '/tv'
+      path: '/tv'
+      fullPath: '/tv'
+      preLoaderRoute: typeof TvRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/stream': {
@@ -99,14 +205,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiRoomRoomIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/title/$type/$id': {
+      id: '/title/$type/$id'
+      path: '/title/$type/$id'
+      fullPath: '/title/$type/$id'
+      preLoaderRoute: typeof TitleTypeIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  MoviesRoute: MoviesRoute,
+  MyListRoute: MyListRoute,
+  SearchRoute: SearchRoute,
+  TvRoute: TvRoute,
   ApiStreamRoute: ApiStreamRoute,
   RoomCodeRoute: RoomCodeRoute,
   ApiRoomRoomIdRoute: ApiRoomRoomIdRoute,
+  TitleTypeIdRoute: TitleTypeIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
