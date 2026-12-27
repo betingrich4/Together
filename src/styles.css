@@ -1,7 +1,9 @@
 @import "tailwindcss" source("./");
+@import url("https://fonts.googleapis.com/css2?family=Archivo+Black&display=swap");
 
 @theme inline {
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Archivo Black", "Inter", ui-sans-serif, system-ui, sans-serif;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
@@ -19,41 +21,42 @@
   --color-muted: var(--secondary);
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
-  --color-accent-foreground: var(--foreground);
+  --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--live);
   --color-destructive-foreground: var(--foreground);
   --color-border: var(--border);
   --color-input: var(--border);
-  --color-ring: var(--primary);
+  --color-ring: var(--accent);
   --color-glass: var(--card);
   --color-glass-strong: var(--glass-strong);
   --color-live: var(--live);
-  --color-gold: var(--gold);
+  --color-gold: var(--accent);
   --color-peer: var(--peer);
 }
 
 :root {
   --radius: 10px;
-  /* Movies 4U theme: same structural polish as the 44football sibling
-     project (tight glass cards, pill chips, border-glow hover, shimmer
-     skeletons), dark by default, with a grass-green primary and a warm
-     gold/yellow accent — "you" gets green, your partner gets gold
-     throughout the room UI. */
-  --background: oklch(0.16 0.025 150);
-  --foreground: oklch(0.97 0.006 95);
-  --card: oklch(0.21 0.027 150);
-  --secondary: oklch(0.25 0.028 148);
-  --accent: oklch(0.29 0.038 142);
-  --muted-foreground: oklch(0.67 0.02 140);
-  --primary: oklch(0.72 0.19 145);
-  --primary-foreground: oklch(0.12 0.02 150);
-  --peer: oklch(0.8 0.14 85);
-  --border: oklch(1 0 0 / 0.085);
-  --glass-strong: oklch(0.16 0.025 150 / 0.96);
-  --live: oklch(0.65 0.22 25);
-  --gold: oklch(0.82 0.13 85);
-  --shimmer: linear-gradient(90deg, var(--secondary), var(--accent), var(--secondary));
-  --hero-shade: linear-gradient(180deg, transparent 0%, oklch(0.12 0.02 150 / 0.75) 65%, oklch(0.12 0.02 150 / 0.98) 100%);
+  /* Movies 4U: premium streaming platform. Charcoal + amber gold theme.
+     Background: deep charcoal, surfaces stepped up in lightness, accent is
+     warm amber gold (the only strong color), partner gets softer warm tone.
+     Cinematic details: dark gradients, smooth transitions, shimmer skeletons. */
+  --background: #0E0E10;
+  --foreground: #F5F1E8;
+  --card: #17171A;
+  --secondary: #1F1F23;
+  --accent: #F5B53D;
+  --accent-hover: #FFC857;
+  --accent-foreground: #1A1206;
+  --muted-foreground: #9A958C;
+  --primary: #F5B53D;
+  --primary-foreground: #1A1206;
+  --peer: #E8D3A8;
+  --border: rgba(255, 255, 255, 0.07);
+  --glass-strong: rgba(14, 14, 16, 0.96);
+  --live: #E5484D;
+  --gold: #F5B53D;
+  --shimmer: linear-gradient(90deg, #1F1F23, #2A2A30, #1F1F23);
+  --hero-shade: linear-gradient(180deg, transparent 0%, rgba(14, 14, 16, 0.5) 50%, rgba(14, 14, 16, 0.98) 100%);
 }
 
 @layer base {
@@ -106,24 +109,15 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 22px;
-  font-weight: 800;
+  gap: 8px;
+  font-size: 20px;
+  font-weight: 900;
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
 }
 .brand-mark {
-  display: inline-flex;
-  height: 34px;
-  min-width: 34px;
-  align-items: center;
-  justify-content: center;
-  padding: 0 6px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--primary), var(--peer));
-  color: oklch(0.12 0.02 150);
-  font-size: 15px;
+  color: var(--accent);
   font-weight: 900;
-  font-style: italic;
-  letter-spacing: -0.02em;
 }
 .hero-shade {
   background: var(--hero-shade);
@@ -134,19 +128,36 @@
   overflow: hidden;
   border-radius: var(--radius-md);
   background: var(--secondary);
+  transition: box-shadow 0.3s ease;
 }
 .poster-tile img {
   height: 100%;
   width: 100%;
   object-fit: cover;
-  transition: transform 0.35s ease;
+  transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.poster-tile:hover {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 20px rgba(245, 181, 61, 0.1);
 }
 .poster-tile:hover img {
-  transform: scale(1.05);
+  transform: scale(1.08);
+}
+.poster-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--hero-shade);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  pointer-events: none;
+  z-index: 10;
+}
+.poster-tile:hover::before {
+  opacity: 1;
 }
 .chat-bubble-you {
-  background: var(--primary);
-  color: var(--primary-foreground);
+  background: var(--accent);
+  color: var(--accent-foreground);
 }
 .chat-bubble-peer {
   background: var(--secondary);
@@ -164,23 +175,46 @@
   font-weight: 800;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--primary);
+  color: var(--accent);
 }
 
-/* 44football-style match-tile border-glow treatment, reused here for the
-   room's "continue watching" / saved-rooms cards — a subtle gradient-ring
-   hover rather than a flat border highlight. */
+/* Premium card styling with subtle focus ring and smooth transitions */
 .glow-card {
-  border: 1.5px solid transparent;
-  background:
-    linear-gradient(90deg, var(--card), var(--card)) padding-box,
-    linear-gradient(90deg, var(--border), var(--border)) border-box;
-  transition: background 0.2s ease;
+  border: 1.5px solid var(--border);
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .glow-card:hover {
-  background:
-    linear-gradient(90deg, var(--card), var(--card)) padding-box,
-    linear-gradient(90deg, var(--primary), var(--peer)) border-box;
+  border-color: var(--accent);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 12px rgba(245, 181, 61, 0.15);
+}
+.glow-card:focus-within {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* Cinematic gradients and overlays */
+.backdrop-hero {
+  position: relative;
+  background-size: cover;
+  background-position: center;
+  background-attachment: fixed;
+}
+.backdrop-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(14, 14, 16, 0.4) 0%, transparent 60%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Smooth, premium transitions */
+* {
+  transition-property: color, background-color, border-color, box-shadow, transform;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 @keyframes shimmer {

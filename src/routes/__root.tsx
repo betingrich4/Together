@@ -50,12 +50,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         name: "viewport",
         content: "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover",
       },
-      { title: "Movies 4U — watch movies in sync" },
+      { title: "Movies 4U — Premium Streaming" },
       {
         name: "description",
-        content: "Link up with your partner and watch movies and shows together in real time, with synced playback and chat — no matter the distance.",
+        content: "Stream movies and shows in premium quality. Watch together with friends in real time, with synced playback, chat, and curated collections.",
       },
-      { name: "theme-color", content: "#15231b" },
+      { name: "theme-color", content: "#0E0E10" },
     ],
     links: [
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
