@@ -18,6 +18,10 @@ export function FloatingChat({
   peerName,
   peerOnline,
   partnerBrowsing,
+  chatAcceptedId,
+  chatError,
+  connectionStatus,
+  draftStorageKey,
   onSend,
 }: {
   chat: ChatEntry[];
@@ -25,7 +29,11 @@ export function FloatingChat({
   peerName: string | null;
   peerOnline: boolean;
   partnerBrowsing?: BrowsingItem | null;
-  onSend: (text: string, replyTo?: ChatReplyPreview) => void;
+  chatAcceptedId?: string | null;
+  chatError?: { clientMessageId: string; message: string; receivedAt?: number } | null;
+  connectionStatus?: "connecting" | "open" | "full" | "error";
+  draftStorageKey?: string;
+  onSend: (text: string, replyTo?: ChatReplyPreview, clientMessageId?: string) => boolean | void;
 }) {
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
@@ -44,19 +52,24 @@ export function FloatingChat({
 
   return (
     <div className="floating-chat-root pointer-events-none fixed bottom-4 right-4 z-50 flex flex-col items-end gap-3 sm:bottom-6 sm:right-6">
-      {open && (
-        <div className="pointer-events-auto h-[70vh] max-h-[520px] w-[92vw] max-w-sm overflow-hidden rounded-2xl shadow-2xl sm:w-96">
-          <RoomChat
-            chat={chat}
-            youId={youId}
-            peerName={peerName}
-            peerOnline={peerOnline}
-            partnerBrowsing={partnerBrowsing}
-            onSend={onSend}
-            compact
-          />
-        </div>
-      )}
+      <div
+        aria-hidden={!open}
+        className={`pointer-events-auto h-[70vh] max-h-[520px] w-[92vw] max-w-sm overflow-hidden rounded-2xl shadow-2xl sm:w-96 ${open ? "" : "hidden"}`}
+      >
+        <RoomChat
+          chat={chat}
+          youId={youId}
+          peerName={peerName}
+          peerOnline={peerOnline}
+          partnerBrowsing={partnerBrowsing}
+          chatAcceptedId={chatAcceptedId}
+          chatError={chatError}
+          connectionStatus={connectionStatus}
+          draftStorageKey={draftStorageKey}
+          onSend={onSend}
+          compact
+        />
+      </div>
       <button
         type="button"
         onClick={() => {

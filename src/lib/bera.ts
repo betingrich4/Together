@@ -45,6 +45,7 @@ export async function beraFetch<T = unknown>(
   try {
     res = await fetch(url.toString(), {
       headers: { "x-api-key": key, "User-Agent": "TogetherApp/1.0" },
+      redirect: "manual",
       signal: AbortSignal.timeout(15_000),
     });
   } catch {

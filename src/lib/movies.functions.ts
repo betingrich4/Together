@@ -22,6 +22,7 @@ import {
   type MovieDetail,
   type NamedList,
   type StreamOption,
+  type SubtitleTrack,
 } from "./movies";
 import { BERA_BASE_URL, BERA_USER_AGENT, envVar } from "./bera";
 import {
@@ -30,6 +31,7 @@ import {
   fxGetCategoryItems,
   fxGetDetail,
   fxGetPlayableStream,
+  fxGetSubtitleTracks,
   fxGetTrending,
   fxSearch,
 } from "./framex-movies";
@@ -124,12 +126,11 @@ export const getPlayableStream = createServerFn({ method: "GET" })
         // design keeps every URL same-origin anyway — so this routes
         // through the same signed `/api/stream` proxy BERA's URLs use,
         // with FRAMEX's required Origin header attached server-side.
-        const proxied = await Promise.all(
-          fx.options.map(async (opt) => {
-            const token = await signStreamToken({ url: opt.url, headers: { Origin: FRAMEX_ORIGIN } });
-            return { ...opt, url: `/api/stream?token=${encodeURIComponent(token)}&type=hls` };
-          }),
-        );
+        const proxied = await Promise.all(fx.options.map(async (opt) => {
+          const token = await signStreamToken({ url: opt.url, headers: opt.headers ?? { Origin: FRAMEX_ORIGIN } });
+          const { headers: _privateHeaders, ...publicOption } = opt;
+          return { ...publicOption, url: `/api/stream?token=${encodeURIComponent(token)}&type=${opt.format}` };
+        }));
         return { streams: proxied, error: null };
       }
       // FRAMEX answered but had no real source for this title — fall
@@ -175,6 +176,23 @@ export const getPlayableStream = createServerFn({ method: "GET" })
       return { streams: proxied, error: null };
     } catch {
       return { streams: [], error: "This title could not be streamed right now." };
+    }
+  });
+
+export const getMovieSubtitles = createServerFn({ method: "GET" })
+  .validator((d: unknown) => streamInput.parse(d))
+  .handler(async ({ data }): Promise<{ tracks: SubtitleTrack[]; error: string | null }> => {
+    try {
+      const tracks = await fxGetSubtitleTracks(data.type, data.tmdbId, data.season, data.episode);
+      const proxied = await Promise.all(tracks.map(async (track) => {
+        const token = await signStreamToken({ url: track.url, headers: track.headers });
+        const { headers: _privateHeaders, ...publicTrack } = track;
+        return { ...publicTrack, url: `/api/stream?token=${encodeURIComponent(token)}` };
+      }));
+      return { tracks: proxied, error: null };
+    } catch (err) {
+      logFramexFallback("subtitles", err);
+      return { tracks: [], error: "Subtitles are not available for this title." };
     }
   });
 

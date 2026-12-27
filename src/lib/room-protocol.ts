@@ -78,7 +78,7 @@ export type ClientMessage =
   | { type: "start-watching"; resumeSeconds?: number }
   | { type: "leave-movie" }
   | { type: "playback"; playing: boolean; positionSeconds: number; durationSeconds?: number }
-  | { type: "chat"; text: string; replyTo?: ChatReplyPreview }
+  | { type: "chat"; text: string; replyTo?: ChatReplyPreview; clientMessageId?: string }
   | { type: "browsing"; item: BrowsingItem | null }
   | { type: "ping" };
 
@@ -93,6 +93,8 @@ export type ServerMessage =
   | { type: "watch-end" }
   | { type: "playback"; state: PlaybackState }
   | { type: "chat"; entry: ChatEntry }
+  | { type: "chat-accepted"; clientMessageId: string }
+  | { type: "chat-error"; clientMessageId: string; message: string }
   | { type: "partner-browsing"; item: BrowsingItem | null }
   | { type: "history"; history: WatchHistoryEntry[] }
   | {
@@ -109,7 +111,9 @@ export type ServerMessage =
 
 export function randomRoomCode(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O/1/I
-  let out = "";
-  for (let i = 0; i < 6; i++) out += alphabet[Math.floor(Math.random() * alphabet.length)];
-  return out;
+  // Alphabet length is 32, so masking to 5 bits avoids modulo bias.
+  // Twelve characters provide 60 bits of entropy and fit the room route's
+  // existing 12-character maximum; existing 6-character codes still work.
+  const bytes = crypto.getRandomValues(new Uint8Array(12));
+  return Array.from(bytes, (byte) => alphabet[byte & 31]).join("");
 }

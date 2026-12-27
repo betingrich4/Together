@@ -21,6 +21,8 @@ const BASE = FRAMEX_BASE_URL;
 export const FRAMEX_USER_AGENT = "TogetherApp/1.0";
 export const FRAMEX_ORIGIN = "https://together.workers.dev";
 
+import { safeStreamUrl } from "./stream-token";
+
 export class FramexError extends Error {
   status: number;
   code?: string;
@@ -67,6 +69,7 @@ export async function framexFetch<T = unknown>(
         Origin: FRAMEX_ORIGIN,
         "User-Agent": FRAMEX_USER_AGENT,
       },
+      redirect: "manual",
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
@@ -96,13 +99,36 @@ export async function framexFetch<T = unknown>(
  * client, since `/v1/stream-url` itself returns 200 even for ids with no
  * real backing source (confirmed in testing: the signed URL is issued
  * unconditionally; only fetching it reveals a 502 for a bad id). */
-export async function probeFramexStream(url: string): Promise<boolean> {
+export async function probeFramexStream(url: string, headers: Record<string, string> = {}): Promise<boolean> {
   try {
-    const res = await fetch(url, {
-      headers: { Origin: FRAMEX_ORIGIN, Range: "bytes=0-512" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    return res.ok || res.status === 206;
+    let currentUrl = await safeStreamUrl(url);
+    if (!currentUrl) return false;
+    let requestHeaders: Record<string, string> = { ...headers, Origin: FRAMEX_ORIGIN, Range: "bytes=0-512" };
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      const res = await fetch(currentUrl, {
+        headers: requestHeaders,
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.status < 300 || res.status >= 400) {
+        await res.body?.cancel();
+        return res.ok || res.status === 206;
+      }
+      const location = res.headers.get("location");
+      await res.body?.cancel();
+      if (!location) return false;
+      const nextUrl = await safeStreamUrl(new URL(location, currentUrl).href);
+      if (!nextUrl) return false;
+      if (new URL(currentUrl).origin !== new URL(nextUrl).origin) {
+        requestHeaders = Object.fromEntries(
+          Object.entries(requestHeaders).filter(([key]) =>
+            !["authorization", "cookie", "proxy-authorization", "x-api-key"].includes(key.toLowerCase()),
+          ),
+        );
+      }
+      currentUrl = nextUrl;
+    }
+    return false;
   } catch {
     return false;
   }

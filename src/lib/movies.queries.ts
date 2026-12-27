@@ -4,6 +4,7 @@ import {
   getCategories,
   getCategoryItems,
   getMovieDetail,
+  getMovieSubtitles,
   getPlayableStream,
   getSuggestions,
   getTrendingTitles,
@@ -59,6 +60,14 @@ export const playableStreamQ = (
     queryFn: () => getPlayableStream({ data: { type, tmdbId, season, episode } }),
     staleTime: 0,
     gcTime: 0,
+    enabled: tmdbId > 0,
+  });
+
+export const movieSubtitlesQ = (type: MediaType, tmdbId: number, season?: number, episode?: number) =>
+  queryOptions({
+    queryKey: ["movie-subtitles", type, tmdbId, season ?? 0, episode ?? 0],
+    queryFn: () => getMovieSubtitles({ data: { type, tmdbId, season, episode } }),
+    staleTime: 60 * 60 * 1000,
     enabled: tmdbId > 0,
   });
 
