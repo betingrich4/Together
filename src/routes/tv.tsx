@@ -26,7 +26,7 @@ function TvPage() {
           provider: "8",
           kind,
         });
-        setShows(res.results);
+        setShows(res.results || []);
       } catch (err) {
         console.error("Failed to load shows:", err);
         setShows([]);

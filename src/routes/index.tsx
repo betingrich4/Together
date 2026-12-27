@@ -4,7 +4,7 @@ import { AppLayout } from "@/components/app-layout";
 import { Icon } from "@/components/ui-bits";
 import { Button } from "@/components/ui/button";
 import { getTrendingTitles, getCatalog } from "@/lib/movies.functions";
-import type { CatalogItem } from "@/lib/movies";
+import type { ListItem, CatalogItem } from "@/lib/movies";
 import { Link } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/")({
@@ -12,18 +12,18 @@ export const Route = createFileRoute("/")({
 });
 
 function HomePage() {
-  const [trending, setTrending] = useState<CatalogItem[]>([]);
+  const [trending, setTrending] = useState<ListItem[]>([]);
   const [popular, setPopular] = useState<CatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const trend = await getTrendingTitles({ limit: 20 });
-        setTrending(trend);
+        const trend = await getTrendingTitles();
+        if (trend.items) setTrending(trend.items);
 
         const pop = await getCatalog({ type: "movie", page: 1, provider: "8", kind: "popular" });
-        setPopular(pop.results);
+        if (pop.results) setPopular(pop.results);
       } catch (err) {
         console.error("Failed to load content:", err);
       } finally {

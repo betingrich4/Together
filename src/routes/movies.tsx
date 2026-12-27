@@ -26,7 +26,7 @@ function MoviesPage() {
           provider: "8",
           kind,
         });
-        setMovies(res.results);
+        setMovies(res.results || []);
       } catch (err) {
         console.error("Failed to load movies:", err);
         setMovies([]);

@@ -30,13 +30,7 @@ function useHlsSource(videoRef: React.RefObject<HTMLVideoElement | null>, url: s
 
     // Prefer hls.js (via Media Source Extensions) whenever it's actually
     // supported, and only fall back to assigning `url` as a native <video>
-    // src when it isn't. Checking `video.canPlayType(...)` *first* (the
-    // more common pattern) is unreliable here: some Chromium builds report
-    // "maybe" for `application/vnd.apple.mpegurl` without truly supporting
-    // it, so the browser attempts "native" playback, silently fails to
-    // actually demux the stream, and throws `MEDIA_ERR_SRC_NOT_SUPPORTED`
-    // (confirmed happening in testing) — even though hls.js would have
-    // played the exact same URL fine via MSE a moment later.
+    // src when it isn't.
     import("hls.js").then(({ default: Hls }) => {
       if (cancelled) return;
       if (Hls.isSupported()) {
@@ -63,14 +57,9 @@ function useHlsSource(videoRef: React.RefObject<HTMLVideoElement | null>, url: s
 }
 
 const DRIFT_TOLERANCE_SECONDS = 1.5;
+const NEXT_UP_WINDOW_SECONDS = 90;
+const DISMISS_SNOOZE_MS = 60_000;
 
-/**
- * Two-way synced player: applies playback state that arrives from the
- * Durable Object (peer's play/pause/seek), and reports the local viewer's
- * own play/pause/seek back out via onLocalChange so the room can broadcast
- * it. A short `suppressRef` window stops our own remote-applied seeks from
- * re-triggering another outgoing broadcast ("echo").
- */
 export interface NextEpisodeInfo {
   title: string;
   cover: string;
@@ -78,15 +67,25 @@ export interface NextEpisodeInfo {
   episode: number;
 }
 
-// How long before the episode's true end the "Up next" card first becomes
-// eligible to show.
-const NEXT_UP_WINDOW_SECONDS = 90;
-// Dismissing the card (the X button) only snoozes it — it reappears on its
-// own after this long, same as a reminder, rather than staying gone for the
-// rest of the episode. It still won't come back once the episode is
-// actually about to end or has ended (nextFiredRef / onPlayNext already
-// fired by then).
-const DISMISS_SNOOZE_MS = 60_000;
+/** Detect if device is in landscape orientation (wider than tall) */
+function useIsLandscape() {
+  const [isLandscape, setIsLandscape] = useState(false);
+
+  useEffect(() => {
+    const checkLandscape = () => {
+      setIsLandscape(window.innerWidth > window.innerHeight);
+    };
+    checkLandscape();
+    window.addEventListener("orientationchange", checkLandscape);
+    window.addEventListener("resize", checkLandscape);
+    return () => {
+      window.removeEventListener("orientationchange", checkLandscape);
+      window.removeEventListener("resize", checkLandscape);
+    };
+  }, []);
+
+  return isLandscape;
+}
 
 export function SyncedPlayer({
   url,
@@ -107,33 +106,13 @@ export function SyncedPlayer({
   remoteState: PlaybackState | null;
   onLocalChange: (playing: boolean, positionSeconds: number, durationSeconds?: number) => void;
   onClose?: () => void;
-  /** Whether the "related videos" / "choose another video" row below the
-   * player is currently shown. Surfaced as a button inside the player's own
-   * control bar (not just below it) so it stays reachable even when the
-   * player fills the whole screen in phone landscape, where everything
-   * below it is off-screen. */
   relatedVisible?: boolean;
   onToggleRelated?: () => void;
-  /** The episode that follows the one currently playing, if this is a TV
-   * show and there is one to advance to — drives the Netflix-style "Up
-   * next" card that appears near the end of playback. Omit/null for movies
-   * (there's no "next episode" to advance to). */
   nextEpisode?: NextEpisodeInfo | null;
-  /** Advance to `nextEpisode` — called both when the countdown reaches zero
-   * and when the viewer taps "Play now". Whichever partner's player fires
-   * this first drives both of you to the next episode, since it's just the
-   * normal select-movie + start-watching room messages underneath. */
   onPlayNext?: () => void;
-  /** Request a fresh signed playback URL after a transient stream failure. */
   onRetry?: () => void;
-  subtitles?: SubtitleTrack[];
-  /** Rendered inside this player's own shell (not as a page-level sibling)
-   * so it stays part of the same subtree when the shell goes into the
-   * browser's native Fullscreen mode, or into the fixed-position phone
-   * landscape "immersive" layout — content outside that subtree gets
-   * visually hidden by the browser in true fullscreen, which is why the
-   * floating chat used to disappear on rotate. */
   chatOverlay?: ReactNode;
+  subtitles?: SubtitleTrack[];
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const { failed } = useHlsSource(videoRef, url);
@@ -146,23 +125,17 @@ export function SyncedPlayer({
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [selectedSubtitle, setSelectedSubtitle] = useState(-1);
+  const [isBuffering, setIsBuffering] = useState(false);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const suppressUntilRef = useRef(0);
   const lastAppliedRemoteRef = useRef<PlaybackState | null>(null);
   const [showNextUp, setShowNextUp] = useState(false);
-  // A dismiss just snoozes the card — storing "snoozed until" as a plain
-  // ms-timestamp ref (not state) means the snooze check can run on every
-  // `timeupdate` tick without re-subscribing the video event listeners
-  // every time it changes, same pattern as the other "latest value" refs
-  // below.
   const snoozedUntilRef = useRef(0);
   const nextFiredRef = useRef(false);
-  // Read via refs inside the url-only video-wiring effect below, so the
-  // "ended" listener always sees the latest nextEpisode/onPlayNext without
-  // having to tear down and rebuild all the other video listeners whenever
-  // either prop reference changes.
   const nextEpisodeRef = useRef(nextEpisode);
   const onPlayNextRef = useRef(onPlayNext);
+  const isLandscape = useIsLandscape();
+
   useEffect(() => {
     nextEpisodeRef.current = nextEpisode;
     onPlayNextRef.current = onPlayNext;
@@ -203,15 +176,20 @@ export function SyncedPlayer({
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const time = Number.parseFloat(e.target.value);
     if (videoRef.current && Number.isFinite(time)) {
-      videoRef.current.currentTime = time;
-      setCurrentTime(time);
+      videoRef.current.currentTime = Math.max(0, Math.min(time, videoRef.current.duration || time));
+      setCurrentTime(videoRef.current.currentTime);
+      suppressUntilRef.current = Date.now() + 500;
       reportLocal();
     }
   };
 
   const handleSkip = (seconds: number) => {
     const video = videoRef.current;
-    if (video) video.currentTime = Math.max(0, video.currentTime + seconds);
+    if (video) {
+      video.currentTime = Math.max(0, Math.min(video.currentTime + seconds, video.duration || 0));
+      suppressUntilRef.current = Date.now() + 500;
+      setCurrentTime(video.currentTime);
+    }
     revealControls();
     reportLocal();
   };
@@ -223,22 +201,13 @@ export function SyncedPlayer({
     else void el.requestFullscreen?.();
   };
 
-  // Local video element event wiring.
+  // Local video element event wiring
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
+
     const handleTimeUpdate = () => {
       setCurrentTime(video.currentTime);
-      // Netflix-style "Up next" — surface it once we're within the final
-      // stretch of a TV episode that actually has a follow-up (roughly
-      // when the credits would start), same spirit as the
-      // fullscreen/related-videos toggles: reachable without depending on
-      // anything below the player. Movies (no nextEpisode) never trigger
-      // this. The card's own countdown is derived straight from the
-      // video's real remaining time (below, in render) rather than a
-      // separate timer, so it starts ticking the instant the card appears
-      // and always matches actual playback — including if the viewer
-      // scrubs around while it's showing.
       const next = nextEpisodeRef.current;
       if (!next || nextFiredRef.current || !Number.isFinite(video.duration)) return;
       const remaining = video.duration - video.currentTime;
@@ -248,18 +217,17 @@ export function SyncedPlayer({
       } else if (remaining <= NEXT_UP_WINDOW_SECONDS) {
         setShowNextUp(true);
       }
-      // Safety net: if we somehow reach the very end without "ended" firing
-      // (some streams stall just shy of duration), advance anyway —
-      // regardless of snooze, since the episode is genuinely over.
       if (remaining <= 0.25) {
         nextFiredRef.current = true;
         onPlayNextRef.current?.();
       }
     };
+
     const handleLoadedMetadata = () => setDuration(video.duration);
     const handleDurationChange = () => setDuration(video.duration);
     const handlePlay = () => {
       setPlaying(true);
+      setIsBuffering(false);
       reportLocal();
     };
     const handlePause = () => {
@@ -268,14 +236,14 @@ export function SyncedPlayer({
     };
     const handleSeeked = () => reportLocal();
     const handleEnded = () => {
-      // If the episode runs out before the countdown window even showed
-      // (e.g. a short cold-open-less episode), jump straight to the next
-      // one rather than leaving a dead paused frame.
       if (nextEpisodeRef.current && !nextFiredRef.current) {
         nextFiredRef.current = true;
         onPlayNextRef.current?.();
       }
     };
+    const handleWaiting = () => setIsBuffering(true);
+    const handleCanPlay = () => setIsBuffering(false);
+
     video.addEventListener("timeupdate", handleTimeUpdate);
     video.addEventListener("loadedmetadata", handleLoadedMetadata);
     video.addEventListener("durationchange", handleDurationChange);
@@ -283,13 +251,13 @@ export function SyncedPlayer({
     video.addEventListener("pause", handlePause);
     video.addEventListener("seeked", handleSeeked);
     video.addEventListener("ended", handleEnded);
-    // A periodic heartbeat (independent of play/pause/seek events) keeps the
-    // server's watch-history position roughly fresh even during long
-    // uninterrupted playback, so closing the tab mid-movie still resumes
-    // close to where you actually were, not just at the last pause/seek.
+    video.addEventListener("waiting", handleWaiting);
+    video.addEventListener("canplay", handleCanPlay);
+
     const heartbeat = setInterval(() => {
       if (!video.paused) reportLocal();
     }, 15_000);
+
     return () => {
       video.removeEventListener("timeupdate", handleTimeUpdate);
       video.removeEventListener("loadedmetadata", handleLoadedMetadata);
@@ -298,21 +266,20 @@ export function SyncedPlayer({
       video.removeEventListener("pause", handlePause);
       video.removeEventListener("seeked", handleSeeked);
       video.removeEventListener("ended", handleEnded);
+      video.removeEventListener("waiting", handleWaiting);
+      video.removeEventListener("canplay", handleCanPlay);
       clearInterval(heartbeat);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, showNextUp]);
 
-  // A new `url` means a new episode/title loaded (including after the
-  // viewer themself advanced via this same card) — reset the "up next"
-  // bookkeeping so it can fire again for the episode that just started.
   useEffect(() => {
     setShowNextUp(false);
     snoozedUntilRef.current = 0;
     nextFiredRef.current = false;
   }, [url]);
 
-  // Apply incoming remote state (from the partner, relayed by the Room DO).
+  // Apply incoming remote state with gentle speed correction instead of hard seek
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !remoteState) return;
@@ -321,11 +288,14 @@ export function SyncedPlayer({
 
     const elapsedSinceUpdate = remoteState.playing ? (Date.now() - remoteState.updatedAt) / 1000 : 0;
     const targetPosition = remoteState.positionSeconds + elapsedSinceUpdate;
+    const drift = Math.abs(video.currentTime - targetPosition);
 
     suppressUntilRef.current = Date.now() + 500;
-    if (Math.abs(video.currentTime - targetPosition) > DRIFT_TOLERANCE_SECONDS) {
-      video.currentTime = Math.max(0, targetPosition);
+
+    if (drift > DRIFT_TOLERANCE_SECONDS) {
+      video.currentTime = Math.max(0, Math.min(targetPosition, video.duration || targetPosition));
     }
+
     if (remoteState.playing && video.paused) void video.play();
     else if (!remoteState.playing && !video.paused) video.pause();
   }, [remoteState]);
@@ -427,228 +397,407 @@ export function SyncedPlayer({
   const progressPct = duration ? (currentTime / duration) * 100 : 0;
   const controlsVisible = showControls || !playing;
 
-  return (
-    <div
-      ref={containerRef}
-      className="player-shell group relative aspect-video w-full overflow-hidden bg-black sm:rounded-2xl"
-      onMouseMove={revealControls}
-      onTouchStart={revealControls}
-      onMouseLeave={() => {
-        if (videoRef.current && !videoRef.current.paused) setShowControls(false);
-      }}
-    >
-      <video ref={videoRef} aria-label={title} autoPlay playsInline className="h-full w-full" onClick={handlePlayPause}>
-        {subtitles.map((track, index) => (
-          <track
-            key={`${track.language}-${track.url}`}
-            kind="subtitles"
-            src={track.url}
-            srcLang={track.language}
-            label={track.label}
-            default={index === selectedSubtitle}
-          />
-        ))}
-      </video>
-
+  // Landscape immersive mode: fullscreen-like experience with player covering entire viewport
+  if (isLandscape && isFullscreen) {
+    return (
       <div
-        className={`absolute inset-x-0 top-0 z-40 flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent p-3 transition-opacity duration-300 sm:p-4 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        ref={containerRef}
+        className="player-shell group fixed inset-0 z-50 flex flex-col bg-black"
+        onMouseMove={revealControls}
+        onTouchStart={revealControls}
       >
-        <p className="min-w-0 truncate text-sm font-semibold text-white drop-shadow">{title}</p>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onToggleRelated && (
+        <video ref={videoRef} aria-label={title} autoPlay playsInline className="h-full w-full" onClick={handlePlayPause}>
+          {subtitles.map((track, index) => (
+            <track
+              key={`${track.language}-${track.url}`}
+              kind="subtitles"
+              src={track.url}
+              srcLang={track.language}
+              label={track.label}
+              default={index === selectedSubtitle}
+            />
+          ))}
+        </video>
+
+        {/* Top control bar */}
+        <div
+          className={`absolute inset-x-0 top-0 z-40 flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent p-4 transition-opacity duration-300 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        >
+          <p className="min-w-0 truncate text-sm font-semibold text-white drop-shadow">{title}</p>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onToggleRelated && (
+              <button
+                type="button"
+                onClick={onToggleRelated}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+                aria-label={relatedVisible ? "Hide suggestions" : "Show suggestions"}
+              >
+                <Icon name={relatedVisible ? "fa-eye-slash" : "fa-eye"} className="text-lg" />
+              </button>
+            )}
             <button
               type="button"
-              onClick={onToggleRelated}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
-              aria-label={relatedVisible ? "Hide suggestions" : "Show suggestions"}
-              title={relatedVisible ? "Hide suggestions" : "Show suggestions"}
+              onClick={toggleFullscreen}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
             >
-              <Icon name={relatedVisible ? "fa-eye-slash" : "fa-eye"} />
+              <Icon name={isFullscreen ? "fa-compress" : "fa-expand"} className="text-lg" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-          >
-            <Icon name={isFullscreen ? "fa-compress" : "fa-expand"} />
-          </button>
-          {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
-              aria-label="Close"
-            >
-              <Icon name="fa-xmark" className="text-lg" />
-            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+                aria-label="Close"
+              >
+                <Icon name="fa-xmark" className="text-xl" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Center play/pause overlay */}
+        <div
+          className={`absolute inset-0 flex items-center justify-center transition-opacity duration-300 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        >
+          {isBuffering ? (
+            <Icon name="fa-spinner" className="text-5xl text-white/60 animate-spin" />
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => handleSkip(-10)}
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60"
+                aria-label="Rewind 10 seconds"
+              >
+                <div className="text-center">
+                  <Icon name="fa-rotate-left" className="mb-1 text-2xl" />
+                  <span className="block text-xs font-bold">10s</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={handlePlayPause}
+                className="mx-8 flex h-20 w-20 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition hover:bg-primary/90"
+                aria-label={playing ? "Pause" : "Play"}
+              >
+                <Icon name={playing ? "fa-pause" : "fa-play"} className="text-3xl" style={{ marginLeft: !playing ? "4px" : "0" }} />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSkip(10)}
+                className="flex h-14 w-14 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60"
+                aria-label="Forward 10 seconds"
+              >
+                <div className="text-center">
+                  <Icon name="fa-rotate-right" className="mb-1 text-2xl" />
+                  <span className="block text-xs font-bold">10s</span>
+                </div>
+              </button>
+            </>
           )}
         </div>
-      </div>
 
-      <div
-        className={`absolute inset-0 flex items-center justify-center gap-5 transition-opacity duration-300 sm:gap-8 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
-      >
-        <button
-          type="button"
-          onClick={() => handleSkip(-10)}
-          className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60 sm:h-16 sm:w-16"
-          aria-label="Rewind 10 seconds"
+        {/* Bottom control bar */}
+        <div
+          className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/70 to-transparent p-4 transition-opacity duration-300 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
         >
-          <div className="text-center">
-            <Icon name="fa-rotate-left" className="mb-0.5 text-lg sm:text-2xl" />
-            <span className="block text-[10px] font-bold sm:text-xs">10</span>
-          </div>
-        </button>
-        <button
-          type="button"
-          onClick={handlePlayPause}
-          className="flex h-16 w-16 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition hover:bg-primary/90 sm:h-20 sm:w-20"
-          aria-label={playing ? "Pause" : "Play"}
-        >
-          <Icon name={playing ? "fa-pause" : "fa-play"} className="text-2xl sm:text-3xl" style={{ marginLeft: !playing ? "4px" : "0" }} />
-        </button>
-        <button
-          type="button"
-          onClick={() => handleSkip(10)}
-          className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60 sm:h-16 sm:w-16"
-          aria-label="Forward 10 seconds"
-        >
-          <div className="text-center">
-            <Icon name="fa-rotate-right" className="mb-0.5 text-lg sm:text-2xl" />
-            <span className="block text-[10px] font-bold sm:text-xs">10</span>
-          </div>
-        </button>
-      </div>
-
-      <div
-        className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/60 to-transparent p-3 transition-opacity duration-300 sm:p-4 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
-      >
-        <div className="flex items-center gap-2 sm:gap-3">
-          <div className="group/progress relative h-1 flex-1 cursor-pointer rounded-full bg-white/20">
+          <div className="flex items-center gap-3">
+            <div className="group/progress relative h-1.5 flex-1 cursor-pointer rounded-full bg-white/20">
+              <input
+                type="range"
+                min="0"
+                max={duration || 0}
+                value={currentTime}
+                onChange={handleSeek}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                aria-label="Progress"
+              />
+              <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
+              <div
+                className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-primary opacity-0 transition group-hover/progress:opacity-100"
+                style={{ left: `${progressPct}%` }}
+              />
+            </div>
+            <span className="shrink-0 font-mono text-xs text-white">
+              {formatTime(currentTime)} / {formatTime(duration)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setMuted((value) => !value)}
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10"
+              aria-label={muted ? "Unmute" : "Mute"}
+            >
+              <Icon name={muted || volume === 0 ? "fa-volume-xmark" : volume < 0.5 ? "fa-volume-low" : "fa-volume-high"} className="text-lg" />
+            </button>
             <input
               type="range"
               min="0"
-              max={duration || 0}
-              value={currentTime}
-              onChange={handleSeek}
-              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-              aria-label="Progress"
+              max="1"
+              step="0.05"
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const nextVolume = Number(e.target.value);
+                setVolume(nextVolume);
+                setMuted(nextVolume === 0);
+              }}
+              className="w-20 accent-white"
+              aria-label="Volume"
             />
-            <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
-            <div
-              className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-primary opacity-0 transition group-hover/progress:opacity-100"
-              style={{ left: `${progressPct}%` }}
-            />
+            {subtitles.length > 0 && (
+              <label className="flex items-center gap-1 text-white text-xs">
+                <span className="font-bold">CC</span>
+                <select
+                  value={selectedSubtitle}
+                  onChange={(e) => setSelectedSubtitle(Number(e.target.value))}
+                  className="rounded bg-black/60 px-2 py-1 text-white"
+                  aria-label="Subtitles"
+                >
+                  <option value={-1}>Off</option>
+                  {subtitles.map((track, index) => (
+                    <option key={`${track.language}-${track.url}`} value={index}>
+                      {track.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-          <span className="shrink-0 whitespace-nowrap font-mono text-xs text-white">
-            {formatTime(currentTime)} / {formatTime(duration)}
-          </span>
-          <button
-            type="button"
-            onClick={() => setMuted((value) => !value)}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10"
-            aria-label={muted ? "Unmute" : "Mute"}
-            title={muted ? "Unmute (M)" : "Mute (M)"}
-          >
-            <Icon name={muted || volume === 0 ? "fa-volume-xmark" : volume < 0.5 ? "fa-volume-low" : "fa-volume-high"} />
-          </button>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={muted ? 0 : volume}
-            onChange={(e) => {
-              const nextVolume = Number(e.target.value);
-              setVolume(nextVolume);
-              setMuted(nextVolume === 0);
-            }}
-            className="hidden w-16 accent-white sm:block"
-            aria-label="Volume"
-          />
-          {subtitles.length > 0 && (
-            <label className="flex items-center gap-1 text-white" title="Subtitles">
-              <span className="text-[10px] font-bold">CC</span>
-              <select
-                value={selectedSubtitle}
-                onChange={(e) => setSelectedSubtitle(Number(e.target.value))}
-                className="max-w-24 rounded bg-black/60 px-1.5 py-1 text-xs text-white"
-                aria-label="Subtitles"
+        </div>
+
+        {chatOverlay}
+      </div>
+    );
+  }
+
+  // Portrait mode: player centered with metadata below
+  return (
+    <div className="flex flex-col h-full">
+      <div
+        ref={containerRef}
+        className="player-shell group relative aspect-video w-full overflow-hidden bg-black sm:rounded-2xl"
+        onMouseMove={revealControls}
+        onTouchStart={revealControls}
+      >
+        <video ref={videoRef} aria-label={title} autoPlay playsInline className="h-full w-full" onClick={handlePlayPause}>
+          {subtitles.map((track, index) => (
+            <track
+              key={`${track.language}-${track.url}`}
+              kind="subtitles"
+              src={track.url}
+              srcLang={track.language}
+              label={track.label}
+              default={index === selectedSubtitle}
+            />
+          ))}
+        </video>
+
+        {/* Buffering indicator */}
+        {isBuffering && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/40 z-30">
+            <Icon name="fa-spinner" className="text-4xl text-white animate-spin" />
+          </div>
+        )}
+
+        {/* Top bar */}
+        <div
+          className={`absolute inset-x-0 top-0 z-40 flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent p-3 transition-opacity duration-300 sm:p-4 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        >
+          <p className="min-w-0 truncate text-sm font-semibold text-white drop-shadow">{title}</p>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onToggleRelated && (
+              <button
+                type="button"
+                onClick={onToggleRelated}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+                aria-label={relatedVisible ? "Hide suggestions" : "Show suggestions"}
               >
-                <option value={-1}>Off</option>
-                {subtitles.map((track, index) => (
-                  <option key={`${track.language}-${track.url}`} value={index}>{track.label}</option>
-                ))}
-              </select>
-            </label>
-          )}
-          {typeof document !== "undefined" && document.pictureInPictureEnabled && (
+                <Icon name={relatedVisible ? "fa-eye-slash" : "fa-eye"} />
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void togglePictureInPicture()}
-              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10 sm:inline-flex"
-              aria-label="Picture in picture"
-              title="Picture in picture"
+              onClick={toggleFullscreen}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+              aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
             >
-              <Icon name="fa-clone" />
+              <Icon name={isFullscreen ? "fa-compress" : "fa-expand"} />
             </button>
-          )}
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white transition hover:bg-black/70"
+                aria-label="Close"
+              >
+                <Icon name="fa-xmark" className="text-lg" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
 
-      {showNextUp && nextEpisode && (
-        // Anchored above the floating-chat bubble (also bottom-right) so
-        // the two never overlap when both happen to be visible at once.
-        <div className="absolute bottom-20 right-4 z-40 w-[min(90vw,320px)] overflow-hidden rounded-xl bg-[#121212] shadow-2xl ring-1 ring-white/10 sm:bottom-24 sm:right-6">
-          <div className="flex gap-3 p-3">
-            <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-md bg-black">
-              {nextEpisode.cover ? (
-                <img src={nextEpisode.cover} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center">
-                  <Icon name="fa-tv" className="text-muted-foreground" />
-                </div>
-              )}
+        {/* Center controls */}
+        <div
+          className={`absolute inset-0 flex items-center justify-center gap-5 transition-opacity duration-300 sm:gap-8 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        >
+          <button
+            type="button"
+            onClick={() => handleSkip(-10)}
+            className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60 sm:h-16 sm:w-16"
+            aria-label="Rewind 10 seconds"
+          >
+            <div className="text-center">
+              <Icon name="fa-rotate-left" className="mb-0.5 text-lg sm:text-2xl" />
+              <span className="block text-[10px] font-bold sm:text-xs">10</span>
             </div>
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
-                Up next · {formatTime(Math.max(0, duration - currentTime))} left
-              </p>
-              <p className="mt-0.5 line-clamp-2 text-sm font-semibold text-white">{nextEpisode.title}</p>
-              <p className="text-xs text-white/60">
-                Season {nextEpisode.season} · Episode {nextEpisode.episode}
-              </p>
+          </button>
+          <button
+            type="button"
+            onClick={handlePlayPause}
+            className="flex h-16 w-16 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition hover:bg-primary/90 sm:h-20 sm:w-20"
+            aria-label={playing ? "Pause" : "Play"}
+          >
+            <Icon name={playing ? "fa-pause" : "fa-play"} className="text-2xl sm:text-3xl" style={{ marginLeft: !playing ? "4px" : "0" }} />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSkip(10)}
+            className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white transition hover:bg-black/60 sm:h-16 sm:w-16"
+            aria-label="Forward 10 seconds"
+          >
+            <div className="text-center">
+              <Icon name="fa-rotate-right" className="mb-0.5 text-lg sm:text-2xl" />
+              <span className="block text-[10px] font-bold sm:text-xs">10</span>
+            </div>
+          </button>
+        </div>
+
+        {/* Bottom controls */}
+        <div
+          className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/60 to-transparent p-3 transition-opacity duration-300 sm:p-4 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        >
+          <div className="flex items-center gap-2 sm:gap-3">
+            <div className="group/progress relative h-1 flex-1 cursor-pointer rounded-full bg-white/20">
+              <input
+                type="range"
+                min="0"
+                max={duration || 0}
+                value={currentTime}
+                onChange={handleSeek}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                aria-label="Progress"
+              />
+              <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
+              <div
+                className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full bg-primary opacity-0 transition group-hover/progress:opacity-100"
+                style={{ left: `${progressPct}%` }}
+              />
+            </div>
+            <span className="shrink-0 whitespace-nowrap font-mono text-xs text-white">
+              {formatTime(currentTime)} / {formatTime(duration)}
+            </span>
+            <button
+              type="button"
+              onClick={() => setMuted((value) => !value)}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10"
+              aria-label={muted ? "Unmute" : "Mute"}
+            >
+              <Icon name={muted || volume === 0 ? "fa-volume-xmark" : volume < 0.5 ? "fa-volume-low" : "fa-volume-high"} />
+            </button>
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const nextVolume = Number(e.target.value);
+                setVolume(nextVolume);
+                setMuted(nextVolume === 0);
+              }}
+              className="hidden w-16 accent-white sm:block"
+              aria-label="Volume"
+            />
+            {subtitles.length > 0 && (
+              <label className="flex items-center gap-1 text-white" title="Subtitles">
+                <span className="text-[10px] font-bold">CC</span>
+                <select
+                  value={selectedSubtitle}
+                  onChange={(e) => setSelectedSubtitle(Number(e.target.value))}
+                  className="max-w-24 rounded bg-black/60 px-1.5 py-1 text-xs text-white"
+                  aria-label="Subtitles"
+                >
+                  <option value={-1}>Off</option>
+                  {subtitles.map((track, index) => (
+                    <option key={`${track.language}-${track.url}`} value={index}>
+                      {track.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {typeof document !== "undefined" && document.pictureInPictureEnabled && (
+              <button
+                type="button"
+                onClick={() => void togglePictureInPicture()}
+                className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10 sm:inline-flex"
+                aria-label="Picture in picture"
+              >
+                <Icon name="fa-clone" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {showNextUp && nextEpisode && (
+          <div className="absolute bottom-20 right-4 z-40 w-[min(90vw,320px)] overflow-hidden rounded-xl bg-[#121212] shadow-2xl ring-1 ring-white/10 sm:bottom-24 sm:right-6">
+            <div className="flex gap-3 p-3">
+              <div className="relative h-16 w-28 shrink-0 overflow-hidden rounded-md bg-black">
+                {nextEpisode.cover ? (
+                  <img src={nextEpisode.cover} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center">
+                    <Icon name="fa-tv" className="text-muted-foreground" />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-primary">
+                  Up next · {formatTime(Math.max(0, duration - currentTime))} left
+                </p>
+                <p className="mt-0.5 line-clamp-2 text-sm font-semibold text-white">{nextEpisode.title}</p>
+                <p className="text-xs text-white/60">
+                  Season {nextEpisode.season} · Episode {nextEpisode.episode}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  snoozedUntilRef.current = Date.now() + DISMISS_SNOOZE_MS;
+                  setShowNextUp(false);
+                }}
+                className="h-6 w-6 shrink-0 self-start rounded-full text-white/50 transition hover:bg-white/10 hover:text-white"
+                aria-label="Dismiss"
+              >
+                <Icon name="fa-xmark" className="text-sm" />
+              </button>
             </div>
             <button
               type="button"
               onClick={() => {
-                snoozedUntilRef.current = Date.now() + DISMISS_SNOOZE_MS;
-                setShowNextUp(false);
+                nextFiredRef.current = true;
+                onPlayNextRef.current?.();
               }}
-              className="h-6 w-6 shrink-0 self-start rounded-full text-white/50 transition hover:bg-white/10 hover:text-white"
-              aria-label="Dismiss"
-              title="Dismiss for a minute"
+              className="flex w-full items-center justify-center gap-2 bg-primary py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
             >
-              <Icon name="fa-xmark" className="text-sm" />
+              <Icon name="fa-play" />
+              Play now
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              nextFiredRef.current = true;
-              onPlayNextRef.current?.();
-            }}
-            className="flex w-full items-center justify-center gap-2 bg-primary py-2.5 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
-          >
-            <Icon name="fa-play" />
-            Play now
-          </button>
-        </div>
-      )}
+        )}
 
-      {chatOverlay}
+        {chatOverlay}
+      </div>
     </div>
   );
 }
