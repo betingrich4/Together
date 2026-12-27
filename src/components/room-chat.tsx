@@ -7,6 +7,8 @@ function formatClock(ms: number): string {
 }
 
 const SWIPE_REPLY_THRESHOLD = 44;
+type PendingChatDraft = { id: string; text: string; replyTo: ChatReplyPreview | null };
+type StoredChatDraft = { value: string; replyTo: ChatReplyPreview | null; pending: PendingChatDraft | null };
 
 /** One chat bubble, draggable sideways (mouse or touch) to quote-reply —
  * mirrors the WhatsApp/Telegram "swipe a message to reply" gesture. A
@@ -109,6 +111,10 @@ export function RoomChat({
   peerName,
   peerOnline,
   partnerBrowsing,
+  chatAcceptedId,
+  chatError,
+  connectionStatus,
+  draftStorageKey,
   onSend,
   compact,
 }: {
@@ -117,15 +123,105 @@ export function RoomChat({
   peerName: string | null;
   peerOnline: boolean;
   partnerBrowsing?: BrowsingItem | null;
-  onSend: (text: string, replyTo?: ChatReplyPreview) => void;
+  chatAcceptedId?: string | null;
+  chatError?: { clientMessageId: string; message: string; receivedAt?: number } | null;
+  connectionStatus?: "connecting" | "open" | "full" | "error";
+  draftStorageKey?: string;
+  onSend: (text: string, replyTo?: ChatReplyPreview, clientMessageId?: string) => boolean | void;
   /** Tighter paddings/heights for the floating overlay used while a movie
    * is playing (see synced-player.tsx's chat dock). */
   compact?: boolean;
 }) {
   const [value, setValue] = useState("");
   const [replyTo, setReplyTo] = useState<ChatReplyPreview | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [inFlightId, setInFlightId] = useState<string | null>(null);
+  const pendingDraft = useRef<PendingChatDraft | null>(null);
+  const wasConnectedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+
+  function persistDraft(
+    nextValue = value,
+    nextReplyTo = replyTo,
+    nextPending = pendingDraft.current,
+  ) {
+    if (!draftStorageKey || typeof window === "undefined") return;
+    try {
+      if (!nextValue && !nextPending) window.localStorage.removeItem(draftStorageKey);
+      else window.localStorage.setItem(draftStorageKey, JSON.stringify({ value: nextValue, replyTo: nextReplyTo, pending: nextPending }));
+    } catch {
+      /* storage may be disabled or full; in-memory draft handling remains active */
+    }
+  }
+
+  useEffect(() => {
+    if (!draftStorageKey || typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem(draftStorageKey);
+      if (!raw) return;
+      const stored = JSON.parse(raw) as Partial<StoredChatDraft>;
+      const restoredValue = typeof stored.value === "string" ? stored.value.slice(0, 500) : "";
+      const restoredReply = stored.replyTo && typeof stored.replyTo.id === "string" && typeof stored.replyTo.text === "string"
+        ? { id: stored.replyTo.id.slice(0, 100), name: String(stored.replyTo.name ?? "").slice(0, 40), text: stored.replyTo.text.slice(0, 200) }
+        : null;
+      setValue(restoredValue);
+      setReplyTo(restoredReply);
+      const pending = stored.pending;
+      if (pending && typeof pending.id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(pending.id) && typeof pending.text === "string") {
+        pendingDraft.current = {
+          id: pending.id,
+          text: pending.text.trim().slice(0, 500),
+          replyTo: pending.replyTo ?? null,
+        };
+      }
+    } catch {
+      try { window.localStorage.removeItem(draftStorageKey); } catch { /* ignore storage errors */ }
+    }
+  }, [draftStorageKey]);
+
+  useEffect(() => {
+    if (connectionStatus !== "open") {
+      wasConnectedRef.current = false;
+      setInFlightId(null);
+      return;
+    }
+    if (wasConnectedRef.current) return;
+    wasConnectedRef.current = true;
+    const pending = pendingDraft.current;
+    if (!pending) return;
+    if (onSend(pending.text, pending.replyTo ?? undefined, pending.id) === false) {
+      setSendError("Connection unavailable. Your draft is still here—try sending again when reconnected.");
+      return;
+    }
+    setInFlightId(pending.id);
+  }, [connectionStatus, onSend]);
+
+  useEffect(() => {
+    const pending = pendingDraft.current;
+    if (!pending || pending.id !== chatAcceptedId) return;
+    pendingDraft.current = null;
+    setInFlightId(null);
+    let nextValue = value;
+    let nextReplyTo = replyTo;
+    if (value.trim() === pending.text && replyTo?.id === pending.replyTo?.id) {
+      nextValue = "";
+      nextReplyTo = null;
+      setValue("");
+      setReplyTo(null);
+    }
+    persistDraft(nextValue, nextReplyTo, null);
+    setSendError(null);
+  }, [chatAcceptedId, value, replyTo]);
+
+  useEffect(() => {
+    const pending = pendingDraft.current;
+    if (!chatError || !pending || pending.id !== chatError.clientMessageId) return;
+    pendingDraft.current = null;
+    setInFlightId(null);
+    persistDraft(value, replyTo, null);
+    setSendError(chatError.message);
+  }, [chatError, value, replyTo]);
 
   // Only auto-scroll to a new message if the reader was already at (or near)
   // the bottom — so a message arriving while you're scrolled up reading
@@ -186,7 +282,16 @@ export function RoomChat({
           const prev = chat[i - 1];
           const grouped = Boolean(prev && prev.from === entry.from && entry.at - prev.at < 60_000 && !entry.replyTo);
           return (
-            <ChatBubble key={entry.id} entry={entry} mine={mine} showHeader={!grouped} onReply={setReplyTo} />
+            <ChatBubble
+              key={entry.id}
+              entry={entry}
+              mine={mine}
+              showHeader={!grouped}
+              onReply={(preview) => {
+                setReplyTo(preview);
+                persistDraft(value, preview, pendingDraft.current);
+              }}
+            />
           );
         })}
       </div>
@@ -199,7 +304,10 @@ export function RoomChat({
           </p>
           <button
             type="button"
-            onClick={() => setReplyTo(null)}
+            onClick={() => {
+              setReplyTo(null);
+              persistDraft(value, null, pendingDraft.current);
+            }}
             aria-label="Cancel reply"
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
@@ -213,15 +321,29 @@ export function RoomChat({
         onSubmit={(e) => {
           e.preventDefault();
           const text = value.trim();
-          if (!text) return;
-          onSend(text, replyTo ?? undefined);
-          setValue("");
-          setReplyTo(null);
+          if (!text || inFlightId) return;
+          const clientMessageId = crypto.randomUUID();
+          const pending = { id: clientMessageId, text, replyTo };
+          pendingDraft.current = pending;
+          persistDraft(value, replyTo, pending);
+          const sent = onSend(text, replyTo ?? undefined, clientMessageId);
+          if (sent === false) {
+            pendingDraft.current = null;
+            persistDraft(value, replyTo, null);
+            setSendError("Connection unavailable. Your draft is still here—try sending again when reconnected.");
+            return;
+          }
+          setInFlightId(clientMessageId);
+          setSendError(null);
         }}
       >
         <input
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            persistDraft(e.target.value, replyTo, pendingDraft.current);
+            setSendError(null);
+          }}
           placeholder="Message your partner…"
           maxLength={500}
           className="h-10 flex-1 rounded-full border border-input bg-background px-4 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -229,13 +351,15 @@ export function RoomChat({
         />
         <button
           type="submit"
-          disabled={!value.trim()}
+          disabled={!value.trim() || Boolean(inFlightId) || (connectionStatus != null && connectionStatus !== "open")}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition hover:bg-primary/90 disabled:opacity-40"
-          aria-label="Send"
+          aria-label={inFlightId ? "Sending" : "Send"}
         >
-          <Icon name="fa-paper-plane" />
+          <Icon name={inFlightId ? "fa-spinner" : "fa-paper-plane"} className={inFlightId ? "fa-spin" : ""} />
         </button>
       </form>
+      {inFlightId && <p role="status" className="px-4 pb-2 text-xs text-muted-foreground">Sending…</p>}
+      {sendError && <p role="status" className="px-4 pb-2 text-xs text-live">{sendError}</p>}
     </div>
   );
 }

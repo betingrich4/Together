@@ -68,6 +68,8 @@ export interface MovieDetail {
   genres: string[];
   runtime: number | null;
   seasons: number | null;
+  /** Known episode count keyed by season number; omitted when the source lacks season metadata. */
+  episodesPerSeason?: Record<number, number>;
 }
 
 export interface StreamOption {
@@ -76,6 +78,13 @@ export interface StreamOption {
   url: string;
   size: string | null;
   codec: string | null;
+}
+
+export interface SubtitleTrack {
+  label: string;
+  language: string;
+  url: string;
+  isDefault: boolean;
 }
 
 // Netflix (8) is the only catalog with real breadth (4600+ movies / 3500+

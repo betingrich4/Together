@@ -11,7 +11,7 @@ import { SyncedPlayer, type NextEpisodeInfo } from "@/components/synced-player";
 import { RelatedVideos } from "@/components/related-videos";
 import { getStoredName, setStoredName, touchSavedRoom } from "@/lib/identity";
 import { useRoom } from "@/lib/use-room";
-import { playableStreamQ } from "@/lib/movies.queries";
+import { movieDetailQ, movieSubtitlesQ, playableStreamQ } from "@/lib/movies.queries";
 import type { CatalogItem } from "@/lib/movies";
 import type { ChatReplyPreview, WatchHistoryEntry } from "@/lib/room-protocol";
 
@@ -74,20 +74,6 @@ function NameGate({ onSubmit }: { onSubmit: (name: string) => void }) {
         </form>
       </div>
     </main>
-  );
-}
-
-function WaitingForPartner({ code }: { code: string }) {
-  return (
-    <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">
-      <Icon name="fa-user-clock" className="text-3xl text-primary" />
-      <p className="font-medium">Waiting for your partner to join</p>
-      <p className="max-w-sm text-sm text-muted-foreground">
-        You can't start watching alone — share this room's invite link so they can hop in. Once they're
-        connected, you'll both see the browse button light up.
-      </p>
-      <InviteBadge code={code} />
-    </div>
   );
 }
 
@@ -159,14 +145,32 @@ function RoomPage() {
   const { snapshot, send } = useRoom(name ? code : "", name ?? "");
 
   useEffect(() => {
-    if (snapshot.status === "open") touchSavedRoom(code, snapshot.peer?.name ?? null);
-  }, [snapshot.status, snapshot.peer?.name, code]);
+    if (snapshot.status === "open") touchSavedRoom(code, snapshot.peer?.name ?? null, snapshot.movie);
+  }, [snapshot.status, snapshot.peer?.name, snapshot.movie, code]);
 
   const movie = snapshot.movie;
   const streamQuery = useQuery(
-    playableStreamQ(movie?.type ?? "movie", movie?.tmdbId ?? 0, movie?.season, movie?.episode),
+    {
+      ...playableStreamQ(movie?.type ?? "movie", movie?.tmdbId ?? 0, movie?.season, movie?.episode),
+      // Merely browsing or inspecting a title must not issue a billable
+      // playback URL. Resolve a stream only after the viewer starts playback.
+      enabled: Boolean(movie && snapshot.watching),
+    },
   );
+  const subtitlesQuery = useQuery({
+    ...movieSubtitlesQ(movie?.type ?? "movie", movie?.tmdbId ?? 0, movie?.season, movie?.episode),
+    enabled: Boolean(movie && snapshot.watching),
+  });
+  const detailQuery = useQuery(movieDetailQ(movie?.type ?? "movie", movie?.tmdbId ?? 0));
+  const detail = detailQuery.data?.detail ?? null;
   const bestStream = streamQuery.data?.streams?.[0]?.url ?? null;
+
+  useEffect(() => {
+    if (movie?.type === "tv") {
+      setSeason(movie.season ?? 1);
+      setEpisode(movie.episode ?? 1);
+    }
+  }, [movie?.type, movie?.tmdbId, movie?.season, movie?.episode]);
 
   const historyEntry = useMemo(() => {
     if (!movie) return null;
@@ -181,21 +185,26 @@ function RoomPage() {
     );
   }, [movie, snapshot.history]);
 
-  // Netflix-style "Up next" only makes sense for a TV episode (not a
-  // movie) — we don't know the season's total episode count from either
-  // catalog source, so rather than guess a ceiling, just always offer
-  // "episode + 1"; if it turns out not to exist, the normal
-  // couldn't-load-a-stream fallback below the player handles that the
-  // same way picking a bad episode manually would.
+  // Use source episode counts when available to cross season boundaries
+  // cleanly and stop at the series finale. If the source has no episode
+  // metadata, preserve the simple same-season next-episode behavior.
   const nextEpisode: NextEpisodeInfo | null = useMemo(() => {
     if (!movie || movie.type !== "tv") return null;
+    const currentSeason = movie.season ?? 1;
+    const currentEpisode = movie.episode ?? 1;
+    const episodeCount = detail?.episodesPerSeason?.[currentSeason];
+    if (episodeCount && currentEpisode >= episodeCount) {
+      if (detail?.seasons && currentSeason >= detail.seasons) return null;
+      if (!detail?.seasons) return null;
+      return { title: movie.title, cover: movie.cover, season: currentSeason + 1, episode: 1 };
+    }
     return {
       title: movie.title,
       cover: movie.cover,
-      season: movie.season ?? 1,
-      episode: (movie.episode ?? 1) + 1,
+      season: currentSeason,
+      episode: currentEpisode + 1,
     };
-  }, [movie]);
+  }, [movie, detail?.episodesPerSeason, detail?.seasons]);
 
   function playNextEpisode() {
     if (!movie || movie.type !== "tv" || !nextEpisode) return;
@@ -215,7 +224,9 @@ function RoomPage() {
       case "connecting":
         return "Connecting…";
       case "open":
-        return hasPartner ? `Connected with ${snapshot.peer!.name}` : "Waiting for your partner…";
+        if (hasPartner) return `Connected with ${snapshot.peer!.name}`;
+        if (snapshot.watching) return snapshot.peer ? `Watching solo · ${snapshot.peer.name} can rejoin` : "Watching solo · invite a partner";
+        return snapshot.peer ? `${snapshot.peer.name} is offline` : "Ready to browse solo";
       case "full":
         return "This room already has two people.";
       case "error":
@@ -223,7 +234,7 @@ function RoomPage() {
       default:
         return "";
     }
-  }, [snapshot.status, hasPartner, snapshot.peer]);
+  }, [snapshot.status, hasPartner, snapshot.peer, snapshot.watching]);
 
   if (!name) {
     return (
@@ -290,7 +301,7 @@ function RoomPage() {
           </Button>
           <InviteBadge code={code} />
           <div className="flex items-center gap-2 rounded-full border border-border bg-secondary px-3 py-1.5 text-xs">
-            <span className={`h-2 w-2 rounded-full ${hasPartner ? "bg-primary" : "live-dot"}`} />
+            <span className={`h-2 w-2 rounded-full ${hasPartner || snapshot.watching ? "bg-primary" : "live-dot"}`} />
             {statusLabel}
           </div>
         </div>
@@ -317,11 +328,19 @@ function RoomPage() {
         )}
       </div>
 
-      <div className={`grid gap-5 ${hasPartner && snapshot.watching && movie ? "" : "lg:grid-cols-[1fr_320px]"}`}>
+      <div className={`grid gap-5 ${snapshot.watching && movie ? "" : "lg:grid-cols-[1fr_320px]"}`}>
         <section className="min-w-0">
-          {!hasPartner && !snapshot.watching && <WaitingForPartner code={code} />}
+          {!hasPartner && !movie && !snapshot.watching && (
+            <div className="glass mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Icon name="fa-user-clock" className="text-primary" />
+                Browse and start on your own; your partner can join this room later.
+              </p>
+              <InviteBadge code={code} />
+            </div>
+          )}
 
-          {hasPartner && snapshot.watching && movie ? (
+          {snapshot.watching && movie ? (
             streamQuery.isLoading ? (
               <div className="flex aspect-video w-full items-center justify-center rounded-2xl bg-black">
                 <Icon name="fa-spinner" className="fa-spin text-2xl text-muted-foreground" />
@@ -330,7 +349,7 @@ function RoomPage() {
               <>
                 <SyncedPlayer
                   url={bestStream}
-                  title={movie.title}
+                  title={movie.type === "tv" ? `${movie.title} · S${movie.season ?? season} E${movie.episode ?? episode}` : movie.title}
                   remoteState={snapshot.playback}
                   onLocalChange={(playing, positionSeconds, durationSeconds) =>
                     send({ type: "playback", playing, positionSeconds, durationSeconds })
@@ -339,7 +358,9 @@ function RoomPage() {
                   relatedVisible={relatedOpen}
                   onToggleRelated={() => setRelatedOpen((v) => !v)}
                   nextEpisode={nextEpisode}
+                  subtitles={subtitlesQuery.data?.tracks ?? []}
                   onPlayNext={playNextEpisode}
+                  onRetry={() => void streamQuery.refetch()}
                   chatOverlay={
                     <FloatingChat
                       chat={snapshot.chat}
@@ -347,7 +368,11 @@ function RoomPage() {
                       peerName={snapshot.peer?.name ?? null}
                       peerOnline={hasPartner}
                       partnerBrowsing={snapshot.partnerBrowsing}
-                      onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
+                      chatAcceptedId={snapshot.chatAcceptedId}
+                      chatError={snapshot.chatError}
+                      connectionStatus={snapshot.status}
+                      draftStorageKey={`room-chat-draft-${code}`}
+                      onSend={(text, replyTo, clientMessageId) => send({ type: "chat", text, replyTo, clientMessageId })}
                     />
                   }
                 />
@@ -364,7 +389,7 @@ function RoomPage() {
                 {relatedOpen && <RelatedVideos current={movie} onPick={pickMovie} />}
               </>
             ) : (
-              <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">
+                <div className="glass flex flex-col items-center gap-3 px-6 py-10 text-center">
                 <Icon name="fa-triangle-exclamation" className="text-2xl text-muted-foreground" />
                 <p className="font-medium">Couldn't load a stream</p>
                 <p className="text-sm text-muted-foreground">{streamQuery.data?.error ?? "Try picking another title."}</p>
@@ -373,6 +398,10 @@ function RoomPage() {
                     <Icon name="fa-arrow-left" />
                     Back
                   </Button>
+                  <Button variant="secondary" onClick={() => void streamQuery.refetch()}>
+                    <Icon name="fa-rotate-right" />
+                    Retry stream
+                  </Button>
                   <Button onClick={() => setBrowserOpen(true)}>
                     <Icon name="fa-magnifying-glass" />
                     Pick another title
@@ -380,7 +409,7 @@ function RoomPage() {
                 </div>
               </div>
             )
-          ) : hasPartner && movie ? (
+          ) : movie ? (
             <div className="glass overflow-hidden">
               <div className="flex flex-col gap-4 p-5 sm:flex-row">
                 <div className="poster-tile w-28 shrink-0 sm:w-36">
@@ -394,7 +423,25 @@ function RoomPage() {
                   <h2 className="text-xl font-bold">{movie.title}</h2>
                   <p className="text-sm text-muted-foreground">
                     {movie.year} · {movie.type === "tv" ? "Series" : "Movie"}
+                    {movie.type === "tv" ? ` · Season ${season}, Episode ${episode}` : ""}
                   </p>
+
+                  {detailQuery.isLoading ? (
+                    <p className="mt-3 text-sm text-muted-foreground">Loading title details…</p>
+                  ) : detail?.description ? (
+                    <p className="mt-3 line-clamp-4 max-w-2xl text-sm leading-relaxed text-muted-foreground">
+                      {detail.description}
+                    </p>
+                  ) : null}
+                  {(detail?.genres?.length || detail?.runtime || detail?.rating) ? (
+                    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      {detail?.rating ? <span className="rounded-full bg-secondary px-2.5 py-1">★ {detail.rating.toFixed(1)}</span> : null}
+                      {detail?.runtime ? <span className="rounded-full bg-secondary px-2.5 py-1">{detail.runtime} min</span> : null}
+                      {detail?.genres?.slice(0, 4).map((genre) => (
+                        <span key={genre} className="rounded-full bg-secondary px-2.5 py-1">{genre}</span>
+                      ))}
+                    </div>
+                  ) : null}
 
                   {historyEntry && !historyEntry.finished && historyEntry.durationSeconds && (
                     <p className="mt-2 flex items-center gap-1.5 text-xs text-primary">
@@ -406,20 +453,24 @@ function RoomPage() {
                   {movie.type === "tv" && (
                     <div className="mt-3 flex items-center gap-2 text-sm">
                       <label className="text-muted-foreground">Season</label>
-                      <input
-                        type="number"
-                        min={1}
+                      <select
                         value={season}
                         onChange={(e) => setSeason(Math.max(1, Number(e.target.value) || 1))}
-                        className="h-8 w-16 rounded-full border border-input bg-background px-2 text-center"
-                      />
+                        className="h-9 rounded-full border border-input bg-background px-3"
+                        aria-label="Season"
+                      >
+                        {Array.from({ length: Math.max(1, detail?.seasons ?? 1, season) }, (_, i) => i + 1).map((number) => (
+                          <option key={number} value={number}>Season {number}</option>
+                        ))}
+                      </select>
                       <label className="text-muted-foreground">Episode</label>
                       <input
                         type="number"
                         min={1}
                         value={episode}
                         onChange={(e) => setEpisode(Math.max(1, Number(e.target.value) || 1))}
-                        className="h-8 w-16 rounded-full border border-input bg-background px-2 text-center"
+                        className="h-9 w-20 rounded-full border border-input bg-background px-2 text-center"
+                        aria-label="Episode"
                       />
                     </div>
                   )}
@@ -427,12 +478,8 @@ function RoomPage() {
                   <div className="mt-4 flex flex-wrap gap-2">
                     <Button
                       onClick={() => {
-                        if (movie.type === "tv") {
-                          send({
-                            type: "select-movie",
-                            movie: { ...movie, season, episode },
-                          });
-                        }
+                        const selected = movie.type === "tv" ? { ...movie, season, episode } : movie;
+                        send({ type: "select-movie", movie: selected });
                         send({
                           type: "start-watching",
                           resumeSeconds: historyEntry && !historyEntry.finished ? historyEntry.lastPositionSeconds : 0,
@@ -440,7 +487,9 @@ function RoomPage() {
                       }}
                     >
                       <Icon name="fa-play" />
-                      {historyEntry && !historyEntry.finished ? "Resume together" : "Start watching together"}
+                      {historyEntry && !historyEntry.finished
+                        ? hasPartner ? "Resume together" : "Resume watching"
+                        : hasPartner ? "Start watching together" : "Start watching"}
                     </Button>
                     <Button variant="secondary" onClick={() => setBrowserOpen(true)}>
                       <Icon name="fa-arrows-rotate" />
@@ -450,18 +499,18 @@ function RoomPage() {
                 </div>
               </div>
             </div>
-          ) : hasPartner ? (
+          ) : (
             <>
               <HistoryStrip history={snapshot.history} onResume={resumeFromHistory} />
               <EmptyState
                 icon="fa-film"
-                title="Nothing picked yet"
-                hint="Either of you can browse and choose a movie or show to watch together."
+                title="Choose what to watch"
+                hint={hasPartner ? "You can browse together or pick a title for the room." : "Browse the catalog, inspect title details, and start a movie or show whenever you're ready."}
               />
             </>
-          ) : null}
+          )}
 
-          {hasPartner && !snapshot.watching && (
+          {!snapshot.watching && (
             <div className="mt-4">
               <Button size="lg" className="w-full sm:w-auto" onClick={() => setBrowserOpen(true)}>
                 <Icon name="fa-magnifying-glass" />
@@ -475,7 +524,7 @@ function RoomPage() {
             once a movie is playing, the floating chat docked inside the
             player itself (chatOverlay above) covers the same need without
             a second, redundant chat panel sitting under the video. */}
-        {!(hasPartner && snapshot.watching && movie) && (
+        {!(snapshot.watching && movie) && (
           <aside className="min-h-[420px] lg:min-h-0">
             <RoomChat
               chat={snapshot.chat}
@@ -483,7 +532,11 @@ function RoomPage() {
               peerName={snapshot.peer?.name ?? null}
               peerOnline={hasPartner}
               partnerBrowsing={snapshot.partnerBrowsing}
-              onSend={(text, replyTo) => send({ type: "chat", text, replyTo })}
+              chatAcceptedId={snapshot.chatAcceptedId}
+              chatError={snapshot.chatError}
+              connectionStatus={snapshot.status}
+              draftStorageKey={`room-chat-draft-${code}`}
+              onSend={(text, replyTo, clientMessageId) => send({ type: "chat", text, replyTo, clientMessageId })}
             />
           </aside>
         )}

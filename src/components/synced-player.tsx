@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./ui-bits";
 import type { PlaybackState } from "@/lib/room-protocol";
+import type { SubtitleTrack } from "@/lib/movies";
 
 /** Shared HLS/MP4 attach logic. Every URL here is our own same-origin
  * /api/stream proxy — playback never leaves this site. */
@@ -79,7 +80,7 @@ export interface NextEpisodeInfo {
 
 // How long before the episode's true end the "Up next" card first becomes
 // eligible to show.
-const NEXT_UP_WINDOW_SECONDS = 15 * 60;
+const NEXT_UP_WINDOW_SECONDS = 90;
 // Dismissing the card (the X button) only snoozes it — it reappears on its
 // own after this long, same as a reminder, rather than staying gone for the
 // rest of the episode. It still won't come back once the episode is
@@ -97,7 +98,9 @@ export function SyncedPlayer({
   onToggleRelated,
   nextEpisode,
   onPlayNext,
+  onRetry,
   chatOverlay,
+  subtitles = [],
 }: {
   url: string | null;
   title: string;
@@ -121,6 +124,9 @@ export function SyncedPlayer({
    * this first drives both of you to the next episode, since it's just the
    * normal select-movie + start-watching room messages underneath. */
   onPlayNext?: () => void;
+  /** Request a fresh signed playback URL after a transient stream failure. */
+  onRetry?: () => void;
+  subtitles?: SubtitleTrack[];
   /** Rendered inside this player's own shell (not as a page-level sibling)
    * so it stays part of the same subtree when the shell goes into the
    * browser's native Fullscreen mode, or into the fixed-position phone
@@ -137,6 +143,9 @@ export function SyncedPlayer({
   const [duration, setDuration] = useState(0);
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(false);
+  const [selectedSubtitle, setSelectedSubtitle] = useState(-1);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout>>(undefined);
   const suppressUntilRef = useRef(0);
   const lastAppliedRemoteRef = useRef<PlaybackState | null>(null);
@@ -327,21 +336,91 @@ export function SyncedPlayer({
     return () => document.removeEventListener("fullscreenchange", handleFsChange);
   }, []);
 
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = volume;
+    video.muted = muted;
+  }, [volume, muted]);
+
+  useEffect(() => {
+    const preferred = subtitles.findIndex((track) => track.isDefault);
+    setSelectedSubtitle(preferred);
+  }, [url, subtitles]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const applySubtitleMode = () => {
+      Array.from(video.textTracks).forEach((track, index) => {
+        track.mode = index === selectedSubtitle ? "showing" : "disabled";
+      });
+    };
+    applySubtitleMode();
+    video.textTracks.addEventListener("addtrack", applySubtitleMode);
+    return () => video.textTracks.removeEventListener("addtrack", applySubtitleMode);
+  }, [selectedSubtitle, subtitles, url]);
+
+  useEffect(() => {
+    function handleKeyboard(e: KeyboardEvent) {
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || /INPUT|TEXTAREA|SELECT|BUTTON|A/.test(target.tagName))) return;
+      if (e.key === " ") {
+        e.preventDefault();
+        handlePlayPause();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleSkip(-10);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handleSkip(10);
+      } else if (e.key.toLowerCase() === "m") {
+        setMuted((value) => !value);
+      } else if (e.key.toLowerCase() === "f") {
+        toggleFullscreen();
+      }
+    }
+    window.addEventListener("keydown", handleKeyboard);
+    return () => window.removeEventListener("keydown", handleKeyboard);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function togglePictureInPicture() {
+    const video = videoRef.current;
+    if (!video || !document.pictureInPictureEnabled) return;
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else await video.requestPictureInPicture();
+    } catch {
+      // Browser or media state does not currently permit picture-in-picture.
+    }
+  }
+
   if (failed)
     return (
       <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 rounded-lg bg-black p-6 text-center sm:rounded-2xl">
         <Icon name="fa-triangle-exclamation" className="text-2xl text-muted-foreground" />
         <p className="text-sm text-muted-foreground">This movie could not be played right now.</p>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="mt-1 inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
-          >
-            <Icon name="fa-arrow-left" />
-            Back
-          </button>
-        )}
+        <div className="mt-1 flex flex-wrap justify-center gap-2">
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary/90"
+            >
+              <Icon name="fa-rotate-right" /> Retry stream
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-2 rounded-full bg-white/10 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/20"
+            >
+              <Icon name="fa-arrow-left" /> Back
+            </button>
+          )}
+        </div>
       </div>
     );
 
@@ -358,7 +437,18 @@ export function SyncedPlayer({
         if (videoRef.current && !videoRef.current.paused) setShowControls(false);
       }}
     >
-      <video ref={videoRef} aria-label={title} autoPlay playsInline className="h-full w-full" onClick={handlePlayPause} />
+      <video ref={videoRef} aria-label={title} autoPlay playsInline className="h-full w-full" onClick={handlePlayPause}>
+        {subtitles.map((track, index) => (
+          <track
+            key={`${track.language}-${track.url}`}
+            kind="subtitles"
+            src={track.url}
+            srcLang={track.language}
+            label={track.label}
+            default={index === selectedSubtitle}
+          />
+        ))}
+      </video>
 
       <div
         className={`absolute inset-x-0 top-0 z-40 flex items-start justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent p-3 transition-opacity duration-300 sm:p-4 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
@@ -435,7 +525,7 @@ export function SyncedPlayer({
       <div
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/60 to-transparent p-3 transition-opacity duration-300 sm:p-4 ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3">
           <div className="group/progress relative h-1 flex-1 cursor-pointer rounded-full bg-white/20">
             <input
               type="range"
@@ -455,6 +545,56 @@ export function SyncedPlayer({
           <span className="shrink-0 whitespace-nowrap font-mono text-xs text-white">
             {formatTime(currentTime)} / {formatTime(duration)}
           </span>
+          <button
+            type="button"
+            onClick={() => setMuted((value) => !value)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10"
+            aria-label={muted ? "Unmute" : "Mute"}
+            title={muted ? "Unmute (M)" : "Mute (M)"}
+          >
+            <Icon name={muted || volume === 0 ? "fa-volume-xmark" : volume < 0.5 ? "fa-volume-low" : "fa-volume-high"} />
+          </button>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              const nextVolume = Number(e.target.value);
+              setVolume(nextVolume);
+              setMuted(nextVolume === 0);
+            }}
+            className="hidden w-16 accent-white sm:block"
+            aria-label="Volume"
+          />
+          {subtitles.length > 0 && (
+            <label className="flex items-center gap-1 text-white" title="Subtitles">
+              <span className="text-[10px] font-bold">CC</span>
+              <select
+                value={selectedSubtitle}
+                onChange={(e) => setSelectedSubtitle(Number(e.target.value))}
+                className="max-w-24 rounded bg-black/60 px-1.5 py-1 text-xs text-white"
+                aria-label="Subtitles"
+              >
+                <option value={-1}>Off</option>
+                {subtitles.map((track, index) => (
+                  <option key={`${track.language}-${track.url}`} value={index}>{track.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {typeof document !== "undefined" && document.pictureInPictureEnabled && (
+            <button
+              type="button"
+              onClick={() => void togglePictureInPicture()}
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full text-white transition hover:bg-white/10 sm:inline-flex"
+              aria-label="Picture in picture"
+              title="Picture in picture"
+            >
+              <Icon name="fa-clone" />
+            </button>
+          )}
         </div>
       </div>
 

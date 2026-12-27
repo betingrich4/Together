@@ -37,6 +37,12 @@ function SavedRoomRow({
         <p className="truncate text-sm font-semibold">
           {room.partnerName ? room.partnerName : "Waiting for your partner to join"}
         </p>
+        {room.movie && (
+          <p className="truncate text-xs text-foreground/80">
+            {room.movie.title}
+            {room.movie.type === "tv" ? ` · Season ${room.movie.season ?? 1}, Episode ${room.movie.episode ?? 1}` : ""}
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">Active {timeAgo(room.lastActiveAt)}</p>
       </div>
       <Button size="sm" onClick={onOpen}>

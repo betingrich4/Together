@@ -1,2 +1,6 @@
 BERA_API_KEY=BERA-XXXXXX
 FRAMEX_API_KEY=fxk_live_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+STREAM_TOKEN_SECRET=replace-with-a-long-random-secret
+# Optional comma-separated trusted media hosts to add to built-in provider hosts.
+# Supports exact hostnames and *.domain.tld subdomains.
+STREAM_ALLOWED_HOSTS=

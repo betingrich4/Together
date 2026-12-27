@@ -28,6 +28,8 @@ export interface RoomSnapshot {
   /** What the partner is currently looking at in the browse dialog, if anything. */
   partnerBrowsing: BrowsingItem | null;
   errorMessage: string | null;
+  chatAcceptedId: string | null;
+  chatError: { clientMessageId: string; message: string; receivedAt: number } | null;
 }
 
 const initialSnapshot: RoomSnapshot = {
@@ -42,6 +44,8 @@ const initialSnapshot: RoomSnapshot = {
   history: [],
   partnerBrowsing: null,
   errorMessage: null,
+  chatAcceptedId: null,
+  chatError: null,
 };
 
 /**
@@ -62,11 +66,17 @@ export function useRoom(roomCode: string, name: string) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot>(initialSnapshot);
   const wsRef = useRef<WebSocket | null>(null);
   const attemptRef = useRef(0);
-  const everOpenedRef = useRef(false);
+  const terminalRef = useRef(false);
 
-  const send = useCallback((message: ClientMessage) => {
+  const send = useCallback((message: ClientMessage): boolean => {
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
 
   useEffect(() => {
@@ -77,7 +87,7 @@ export function useRoom(roomCode: string, name: string) {
     const viewerId = getViewerId();
 
     function connect() {
-      if (cancelled) return;
+      if (cancelled || terminalRef.current) return;
       setSnapshot((prev) => ({ ...prev, status: prev.status === "open" ? "open" : "connecting" }));
       const protocol = window.location.protocol === "https:" ? "wss" : "ws";
       const url = `${protocol}://${window.location.host}/api/room/${encodeURIComponent(roomCode)}?viewerId=${encodeURIComponent(viewerId)}`;
@@ -86,7 +96,6 @@ export function useRoom(roomCode: string, name: string) {
 
       ws.onopen = () => {
         attemptRef.current = 0;
-        everOpenedRef.current = true;
         send({ type: "join", name });
         setSnapshot((prev) => ({ ...prev, status: "open" }));
         touchSavedRoom(roomCode);
@@ -99,6 +108,12 @@ export function useRoom(roomCode: string, name: string) {
         } catch {
           return;
         }
+        if (msg.type === "room-full") {
+          terminalRef.current = true;
+          setSnapshot((prev) => ({ ...prev, status: "full" }));
+          ws.close();
+          return;
+        }
         setSnapshot((prev) => {
           switch (msg.type) {
             case "joined": {
@@ -108,7 +123,6 @@ export function useRoom(roomCode: string, name: string) {
                 you: msg.you,
                 peer: msg.peer ? { id: msg.peer.id, name: msg.peer.name } : null,
                 peerOnline: msg.peer?.online ?? false,
-                status: msg.full && !msg.peer ? "full" : prev.status,
               };
             }
             case "peer-online":
@@ -126,6 +140,10 @@ export function useRoom(roomCode: string, name: string) {
               return { ...prev, playback: msg.state };
             case "chat":
               return { ...prev, chat: [...prev.chat, msg.entry].slice(-500) };
+            case "chat-accepted":
+              return { ...prev, chatAcceptedId: msg.clientMessageId };
+            case "chat-error":
+              return { ...prev, chatError: { ...msg, receivedAt: Date.now() } };
             case "partner-browsing":
               return { ...prev, partnerBrowsing: msg.item };
             case "history":
@@ -139,8 +157,6 @@ export function useRoom(roomCode: string, name: string) {
                 chat: msg.chat,
                 history: msg.history,
               };
-            case "room-full":
-              return { ...prev, status: "full" };
             case "error":
               return { ...prev, errorMessage: msg.message };
             default:
@@ -150,14 +166,7 @@ export function useRoom(roomCode: string, name: string) {
       };
 
       ws.onclose = () => {
-        if (cancelled) return;
-        // A connection that has never once succeeded (e.g. the room was
-        // already full of two other people) isn't a reconnect scenario —
-        // stop after a few quick tries instead of spinning forever.
-        if (!everOpenedRef.current && attemptRef.current >= 4) {
-          setSnapshot((prev) => ({ ...prev, status: "full" }));
-          return;
-        }
+        if (cancelled || terminalRef.current) return;
         setSnapshot((prev) => ({ ...prev, status: "connecting" }));
         const attempt = attemptRef.current++;
         const delay = Math.min(800 * 2 ** attempt, 5000);
@@ -172,6 +181,7 @@ export function useRoom(roomCode: string, name: string) {
     connect();
     return () => {
       cancelled = true;
+      terminalRef.current = false;
       if (retryTimer) clearTimeout(retryTimer);
       wsRef.current?.close();
       wsRef.current = null;

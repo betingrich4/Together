@@ -36,12 +36,17 @@ interface RoomState {
   watching: boolean;
   playback: PlaybackState | null;
   chat: ChatEntry[];
+  chatClientMessageIds: Record<string, string[]>;
   history: WatchHistoryEntry[];
 }
 
 const MAX_CHAT = 300;
 const MAX_HISTORY = 60;
 const MAX_PARTICIPANTS = 2;
+const MAX_MESSAGE_BYTES = 12_000;
+const CHAT_COOLDOWN_MS = 350;
+const MAX_PLAYBACK_SECONDS = 48 * 60 * 60;
+const utf8Encoder = new TextEncoder();
 
 function historyKey(movie: SelectedMovie): string {
   return `${movie.type}:${movie.tmdbId}:${movie.season ?? 0}:${movie.episode ?? 0}`;
@@ -72,12 +77,14 @@ function historyKey(movie: SelectedMovie): string {
  */
 export class Room extends DurableObject {
   private readonly sessions: Map<WebSocket, string>; // ws -> viewerId
+  private readonly lastChatAt = new Map<string, number>();
   private state: RoomState = {
     seats: [],
     movie: null,
     watching: false,
     playback: null,
     chat: [],
+    chatClientMessageIds: {},
     history: [],
   };
   private loaded = false;
@@ -95,8 +102,12 @@ export class Room extends DurableObject {
     if (this.loaded) return;
     const stored = await this.ctx.storage.get<RoomState>("state");
     if (stored) {
-      // Backfill for rooms persisted before `history` existed.
-      this.state = { ...stored, history: stored.history ?? [] };
+      // Backfill fields added after persistent rooms were first deployed.
+      this.state = {
+        ...stored,
+        chatClientMessageIds: stored.chatClientMessageIds ?? {},
+        history: stored.history ?? [],
+      };
     }
     this.loaded = true;
   }
@@ -174,9 +185,14 @@ export class Room extends DurableObject {
 
     const existingSeat = this.state.seats.find((s) => s.viewerId === viewerId);
     if (!existingSeat && this.state.seats.length >= MAX_PARTICIPANTS) {
-      // Reject politely with a normal HTTP response rather than opening and
-      // immediately closing a socket (cleaner on flaky mobile networks).
-      return new Response("Room is full", { status: 403 });
+      // Let the client distinguish a genuinely full room from a transient
+      // network failure. Returning a plain HTTP error through the WebSocket
+      // API only produces an opaque `error` event and causes retry loops.
+      const { 0: client, 1: server } = new WebSocketPair();
+      this.ctx.acceptWebSocket(server);
+      server.send(JSON.stringify({ type: "room-full" } satisfies ServerMessage));
+      server.close(1008, "room-full");
+      return new Response(null, { status: 101, webSocket: client });
     }
 
     const { 0: client, 1: server } = new WebSocketPair();
@@ -212,6 +228,7 @@ export class Room extends DurableObject {
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     await this.ensureLoaded();
     const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
+    if (utf8Encoder.encode(text).byteLength > MAX_MESSAGE_BYTES) return;
     let msg: ClientMessage;
     try {
       msg = JSON.parse(text) as ClientMessage;
@@ -234,10 +251,14 @@ export class Room extends DurableObject {
         this.send(ws, {
           type: "joined",
           you: { id: viewerId, name: seat.name },
-          peer: peerSeat?.name
-            ? { id: peerSeat.viewerId, name: peerSeat.name, online: peerSeat.connected }
+          peer: peerSeat
+            ? { id: peerSeat.viewerId, name: peerSeat.name || "Partner", online: peerSeat.connected }
             : null,
-          full: this.state.seats.length >= MAX_PARTICIPANTS,
+          // A successful upgrade means this viewer owns a valid seat. A
+          // second seat may be unclaimed by name while its browser is still
+          // completing the join handshake, so seat count is not a client-
+          // visible full-room signal here.
+          full: false,
         });
         this.send(ws, {
           type: "sync",
@@ -281,15 +302,11 @@ export class Room extends DurableObject {
       }
       case "start-watching": {
         if (!this.state.movie) break;
-        // Never start a session alone — both people must be here (an
-        // explicit "no watching without a connected partner" rule, not
-        // just a UI nicety the server trusts blindly).
-        const peerSeat = this.state.seats.find((s) => s.viewerId !== viewerId);
-        if (!peerSeat || !peerSeat.connected) {
-          this.send(ws, { type: "error", message: "Your watch partner isn't connected yet." });
-          break;
-        }
-        const startAt = Math.max(0, msg.resumeSeconds ?? 0);
+        // Solo playback is allowed. The selected movie and playback clock
+        // are persisted, so a partner who joins later receives the current
+        // room snapshot and can sync in without restarting the room.
+        const resumeSeconds = Number(msg.resumeSeconds ?? 0);
+        const startAt = Number.isFinite(resumeSeconds) ? Math.min(MAX_PLAYBACK_SECONDS, Math.max(0, resumeSeconds)) : 0;
         this.state.watching = true;
         this.state.playback = { playing: true, positionSeconds: startAt, updatedAt: Date.now(), by: seat.name };
         await this.persist();
@@ -299,16 +316,26 @@ export class Room extends DurableObject {
       }
       case "playback": {
         if (!this.state.watching) break;
+        const rawPosition = Number(msg.positionSeconds);
+        const rawDuration = Number(msg.durationSeconds);
+        const duration = Number.isFinite(rawDuration) && rawDuration > 0
+          ? Math.min(MAX_PLAYBACK_SECONDS, rawDuration)
+          : null;
+        const position = Number.isFinite(rawPosition) ? Math.min(MAX_PLAYBACK_SECONDS, Math.max(0, rawPosition)) : 0;
         const state: PlaybackState = {
           playing: Boolean(msg.playing),
-          positionSeconds: Number(msg.positionSeconds) || 0,
+          positionSeconds: duration == null ? position : Math.min(position, duration),
           updatedAt: Date.now(),
           by: seat.name,
         };
         this.state.playback = state;
         let justFinished = false;
         if (this.state.movie) {
-          justFinished = this.recordHistory(this.state.movie, state.positionSeconds, msg.durationSeconds ?? null);
+          justFinished = this.recordHistory(
+            this.state.movie,
+            state.positionSeconds,
+            duration,
+          );
         }
         await this.persist();
         this.broadcast({ type: "playback", state }, ws);
@@ -324,12 +351,29 @@ export class Room extends DurableObject {
       case "chat": {
         const value = String(msg.text ?? "").trim().slice(0, 500);
         if (!value) break;
+        const clientMessageId = typeof msg.clientMessageId === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(msg.clientMessageId)
+          ? msg.clientMessageId
+          : "";
+        const seenMessageIds = this.state.chatClientMessageIds[viewerId] ?? [];
+        if (clientMessageId && seenMessageIds.includes(clientMessageId)) {
+          this.send(ws, { type: "chat-accepted", clientMessageId });
+          break;
+        }
+        const now = Date.now();
+        const previous = this.lastChatAt.get(viewerId) ?? 0;
+        if (now - previous < CHAT_COOLDOWN_MS) {
+          if (clientMessageId) {
+            this.send(ws, { type: "chat-error", clientMessageId, message: "Please wait a moment before sending another message." });
+          }
+          break;
+        }
+        this.lastChatAt.set(viewerId, now);
         const entry: ChatEntry = {
           id: crypto.randomUUID(),
           from: viewerId,
           name: seat.name,
           text: value,
-          at: Date.now(),
+          at: now,
           ...(msg.replyTo
             ? {
                 replyTo: {
@@ -341,9 +385,13 @@ export class Room extends DurableObject {
             : {}),
         };
         this.state.chat.push(entry);
+        if (clientMessageId) {
+          this.state.chatClientMessageIds[viewerId] = [...seenMessageIds, clientMessageId].slice(-100);
+        }
         if (this.state.chat.length > MAX_CHAT) this.state.chat.shift();
         await this.persist();
         this.broadcast({ type: "chat", entry });
+        if (clientMessageId) this.send(ws, { type: "chat-accepted", clientMessageId });
         break;
       }
       case "ping": {
