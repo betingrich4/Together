@@ -28,6 +28,10 @@ interface Seat {
   connected: boolean;
   /** ms timestamp of the most recent disconnect — kept for "last seen", not for expiry. */
   disconnectedAt: number | null;
+  /** ms timestamp of last activity (play/pause/seek/chat/typing) */
+  lastActivityAt: number;
+  /** Whether partner is currently typing in chat */
+  isTyping: boolean;
 }
 
 interface RoomState {
@@ -218,7 +222,7 @@ export class Room extends DurableObject {
       existingSeat.connected = true;
       existingSeat.disconnectedAt = null;
     } else {
-      this.state.seats.push({ viewerId, name: "", connected: true, disconnectedAt: null });
+      this.state.seats.push({ viewerId, name: "", connected: true, disconnectedAt: null, lastActivityAt: Date.now(), isTyping: false });
     }
     await this.persist();
 
@@ -246,13 +250,20 @@ export class Room extends DurableObject {
         seat.name = name;
         seat.connected = true;
         seat.disconnectedAt = null;
+        seat.lastActivityAt = Date.now();
         await this.persist();
         const peerSeat = this.state.seats.find((s) => s.viewerId !== viewerId);
         this.send(ws, {
           type: "joined",
           you: { id: viewerId, name: seat.name },
           peer: peerSeat
-            ? { id: peerSeat.viewerId, name: peerSeat.name || "Partner", online: peerSeat.connected }
+            ? { 
+                id: peerSeat.viewerId, 
+                name: peerSeat.name || "Partner", 
+                online: peerSeat.connected,
+                lastActivityAt: peerSeat.lastActivityAt,
+                isTyping: peerSeat.isTyping,
+              }
             : null,
           // A successful upgrade means this viewer owns a valid seat. A
           // second seat may be unclaimed by name while its browser is still
@@ -272,7 +283,17 @@ export class Room extends DurableObject {
         // reconnect after a reload/close/explicit "Reconnect" tap, from
         // their side it looks the same: the other seat just came online.
         const peerWs = peerSeat ? this.liveWsFor(peerSeat.viewerId) : undefined;
-        if (peerWs) this.send(peerWs, { type: "peer-online", peer: { id: viewerId, name: seat.name } });
+        if (peerWs) {
+          this.send(peerWs, { 
+            type: "peer-online", 
+            peer: { 
+              id: viewerId, 
+              name: seat.name,
+              lastActivityAt: seat.lastActivityAt,
+              isTyping: seat.isTyping,
+            } 
+          });
+        }
         break;
       }
       case "select-movie": {
@@ -316,6 +337,8 @@ export class Room extends DurableObject {
       }
       case "playback": {
         if (!this.state.watching) break;
+        // Update activity timestamp
+        seat.lastActivityAt = Date.now();
         const rawPosition = Number(msg.positionSeconds);
         const rawDuration = Number(msg.durationSeconds);
         const duration = Number.isFinite(rawDuration) && rawDuration > 0
@@ -392,6 +415,29 @@ export class Room extends DurableObject {
         await this.persist();
         this.broadcast({ type: "chat", entry });
         if (clientMessageId) this.send(ws, { type: "chat-accepted", clientMessageId });
+        break;
+      }
+      case "activity": {
+        // Update last activity timestamp for this seat
+        if (seat) {
+          seat.lastActivityAt = Date.now();
+        }
+        break;
+      }
+      case "typing": {
+        const isTyping = Boolean(msg.typing);
+        seat.isTyping = isTyping;
+        await this.persist();
+        // Broadcast typing status to peer
+        const peerSeat = this.state.seats.find((s) => s.viewerId !== viewerId);
+        const peerWs = peerSeat ? this.liveWsFor(peerSeat.viewerId) : undefined;
+        if (peerWs) {
+          this.send(peerWs, {
+            type: "partner-typing",
+            typing: isTyping,
+            name: seat.name,
+          });
+        }
         break;
       }
       case "ping": {
