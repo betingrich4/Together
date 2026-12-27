@@ -15,7 +15,12 @@ export type RoomConnectionStatus = "connecting" | "open" | "full" | "error";
 export interface RoomSnapshot {
   status: RoomConnectionStatus;
   you: { id: string; name: string } | null;
-  peer: { id: string; name: string } | null;
+  peer: { 
+    id: string; 
+    name: string;
+    lastActivityAt?: number;
+    isTyping?: boolean;
+  } | null;
   /** Whether the peer's socket is live right now — distinct from `peer`
    * existing at all: a partner you've ever paired with is remembered
    * forever (see identity.ts), but may simply not be online this moment. */
@@ -127,9 +132,11 @@ export function useRoom(roomCode: string, name: string) {
             }
             case "peer-online":
               touchSavedRoom(roomCode, msg.peer.name);
-              return { ...prev, peer: msg.peer, peerOnline: true };
+              return { ...prev, peer: { ...msg.peer, lastActivityAt: msg.peer.lastActivityAt, isTyping: msg.peer.isTyping }, peerOnline: true };
             case "peer-offline":
               return { ...prev, peerOnline: false };
+            case "partner-typing":
+              return { ...prev, peer: prev.peer ? { ...prev.peer, isTyping: msg.typing } : null };
             case "movie-selected":
               return { ...prev, movie: msg.movie, watching: false, playback: null };
             case "watch-start":

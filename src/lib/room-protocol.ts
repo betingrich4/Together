@@ -26,6 +26,9 @@ export interface PlaybackState {
 export interface Participant {
   id: string;
   name: string;
+  online?: boolean;
+  lastActivityAt?: number;
+  isTyping?: boolean;
 }
 
 /** A trimmed-down snapshot of the message being replied to — just enough to
@@ -80,6 +83,8 @@ export type ClientMessage =
   | { type: "playback"; playing: boolean; positionSeconds: number; durationSeconds?: number }
   | { type: "chat"; text: string; replyTo?: ChatReplyPreview; clientMessageId?: string }
   | { type: "browsing"; item: BrowsingItem | null }
+  | { type: "typing"; typing: boolean }
+  | { type: "activity" }
   | { type: "ping" };
 
 // ---- Server -> Client ----
@@ -96,6 +101,7 @@ export type ServerMessage =
   | { type: "chat-accepted"; clientMessageId: string }
   | { type: "chat-error"; clientMessageId: string; message: string }
   | { type: "partner-browsing"; item: BrowsingItem | null }
+  | { type: "partner-typing"; typing: boolean; name: string }
   | { type: "history"; history: WatchHistoryEntry[] }
   | {
       type: "sync";

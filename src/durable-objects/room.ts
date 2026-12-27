@@ -391,6 +391,9 @@ export class Room extends DurableObject {
           break;
         }
         this.lastChatAt.set(viewerId, now);
+        // Update activity timestamp
+        seat.lastActivityAt = now;
+        seat.isTyping = false;
         const entry: ChatEntry = {
           id: crypto.randomUUID(),
           from: viewerId,
