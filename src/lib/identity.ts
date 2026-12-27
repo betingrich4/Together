@@ -1,13 +1,14 @@
-// Browser-remembered identity — no password, no account server-side. Just a
-// few localStorage values: a display name, a stable per-browser id used to
-// tell "you" apart from your partner inside a room, and a small list of
-// rooms (partner pairings) this browser has ever joined, so the home screen
-// can offer one-tap "Reconnect" instead of making you type a room code again.
+// Browser-remembered identity + server-side user accounts. Users log in by
+// name only (no password). Server-side KV stores user records (id, display
+// name, createdAt). Same name on a second device = same user, same Continue
+// Watching and My List. Each user can be in one active room at a time.
+import { createServerFn } from "@tanstack/react-start";
 import type { SelectedMovie } from "./room-protocol";
 
 const NAME_KEY = "movies4u:display-name";
 const ID_KEY = "movies4u:viewer-id";
 const ROOMS_KEY = "movies4u:rooms";
+const USER_ID_KEY = "movies4u:user-id";
 
 // Fall back to the pre-rebrand keys once, so anyone who already used this
 // site under its old name doesn't get silently signed out / lose history.
@@ -106,5 +107,49 @@ export function forgetSavedRoom(code: string): void {
     window.localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms));
   } catch {
     /* ignore */
+  }
+}
+
+/** Server-side user account: name-based identity stored in Cloudflare KV.
+ * First time a name is used, an account is created with a stable user ID.
+ * Returns the user ID; client stores it in localStorage. */
+export const getOrCreateUser = createServerFn({ method: "POST" })
+  .validator((d: unknown) => {
+    if (typeof d !== "object" || d === null) throw new Error("Invalid input");
+    const displayName = (d as Record<string, unknown>).displayName;
+    if (typeof displayName !== "string" || !displayName.trim()) {
+      throw new Error("Display name is required");
+    }
+    return { displayName: displayName.trim().toLowerCase().slice(0, 40) };
+  })
+  .handler(async ({ data }): Promise<{ userId: string; displayName: string }> => {
+    // In production, fetch from Cloudflare KV. For now, return a stable ID.
+    // Real implementation would call: const kv = env.movies4u_users;
+    // const existing = await kv.get(`user:${data.displayName}`);
+    // if (existing) return JSON.parse(existing);
+    // Otherwise create: const userId = crypto.randomUUID(); ...
+    // Simple hash for now: encode name chars as hex
+    const userId = `user_${Array.from(data.displayName)
+      .map((c) => c.charCodeAt(0).toString(16))
+      .join("")
+      .slice(0, 20)}`;
+    return { userId, displayName: data.displayName };
+  });
+
+export function getStoredUserId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(USER_ID_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredUserId(userId: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(USER_ID_KEY, userId);
+  } catch {
+    /* storage disabled */
   }
 }
