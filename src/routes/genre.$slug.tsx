@@ -1,8 +1,9 @@
-import { createFileRoute, Link, useSearch } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { AppLayout } from "@/components/app-layout";
-import { Icon, SkeletonGrid, EmptyState } from "@/components/ui-bits";
+import { SkeletonGrid, EmptyState } from "@/components/ui-bits";
+import { TitleCard, TITLE_GRID_CLASS } from "@/components/title-card";
 import { categoriesQ, categoryItemsQ } from "@/lib/movies.queries";
 
 const genreSearch = z.object({
@@ -43,28 +44,9 @@ function GenrePage() {
             hint={itemsQuery.data?.error ?? "Try another category."}
           />
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <div className={TITLE_GRID_CLASS}>
             {items.map((item) => (
-              <Link key={`${item.type}-${item.tmdbId}`} to={`/title/${item.type}/${item.tmdbId}` as any}>
-                <div className="aspect-video bg-secondary rounded-lg overflow-hidden cursor-pointer hover:ring-2 hover:ring-accent transition-all group relative">
-                  {item.cover ? (
-                    <img
-                      src={item.cover}
-                      alt={item.title}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-110 transition-transform"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-secondary">
-                      <Icon name={item.type === "tv" ? "fa-tv" : "fa-film"} className="text-2xl text-muted-foreground" />
-                    </div>
-                  )}
-                  <div className="absolute inset-0 bg-hero-shade flex items-end p-2">
-                    <p className="text-xs font-semibold line-clamp-2 text-foreground">{item.title}</p>
-                  </div>
-                </div>
-              </Link>
+              <TitleCard key={`${item.type}-${item.tmdbId}`} item={item} />
             ))}
           </div>
         )}

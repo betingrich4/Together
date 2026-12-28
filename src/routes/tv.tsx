@@ -1,8 +1,9 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppLayout } from "@/components/app-layout";
 import { Icon } from "@/components/ui-bits";
+import { TitleCard, TITLE_GRID_CLASS } from "@/components/title-card";
 import { catalogQ } from "@/lib/movies.queries";
 import type { BrowseKind } from "@/lib/movies";
 
@@ -56,22 +57,9 @@ function TvPage() {
             <p className="text-muted-foreground">No shows found</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+          <div className={TITLE_GRID_CLASS}>
             {shows.map((show) => (
-              <Link key={show.tmdbId} to={`/title/${show.type}/${show.tmdbId}` as any}>
-                <div className="aspect-video bg-secondary rounded-lg overflow-hidden cursor-pointer hover:ring-2 hover:ring-accent transition-all group">
-                  {show.cover && (
-                    <img
-                      src={show.cover}
-                      alt={show.title}
-                      className="w-full h-full object-cover group-hover:scale-110 transition-transform"
-                    />
-                  )}
-                  <div className="inset-0 bg-hero-shade flex items-end p-2">
-                    <p className="text-xs font-semibold line-clamp-2 text-foreground">{show.title}</p>
-                  </div>
-                </div>
-              </Link>
+              <TitleCard key={`${show.type}-${show.tmdbId}`} item={show} />
             ))}
           </div>
         )}

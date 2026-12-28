@@ -19,7 +19,11 @@ export function Skeleton({ className = "" }: { className?: string }) {
 
 export function SkeletonGrid({ count = 12 }: { count?: number }) {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6" role="status" aria-label="Loading">
+    <div
+      className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8"
+      role="status"
+      aria-label="Loading"
+    >
       {Array.from({ length: count }).map((_, i) => (
         <Skeleton key={i} className="aspect-[2/3]" />
       ))}
