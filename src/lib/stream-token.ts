@@ -38,6 +38,8 @@ function base64UrlDecode(value: string): Uint8Array {
  * The provider API hosts are allowed by default; STREAM_ALLOWED_HOSTS adds
  * trusted media hosts. *.example.com matches subdomains, not the apex.
  */
+let configuredAllowlistPromise: Promise<string | undefined> | null = null;
+
 export async function safeStreamUrl(raw: string): Promise<string | null> {
   let parsed: URL;
   try {
@@ -58,7 +60,8 @@ export async function safeStreamUrl(raw: string): Promise<string | null> {
   if (labels.some((label) => !label || label.length > 63 || label.startsWith("-") || label.endsWith("-") || !/^[a-z\d-]+$/i.test(label))) return null;
   if (BLOCKED_HOST_SUFFIXES.some((suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`))) return null;
 
-  const configuredAllowlist = (await envVar("STREAM_ALLOWED_HOSTS"))?.trim();
+  configuredAllowlistPromise ??= envVar("STREAM_ALLOWED_HOSTS").then((value) => value?.trim());
+  const configuredAllowlist = await configuredAllowlistPromise;
   const entries = [
     ...DEFAULT_ALLOWED_HOSTS,
     ...(configuredAllowlist ? configuredAllowlist.split(",").map((entry) => entry.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean) : []),

@@ -58,8 +58,16 @@ export const playableStreamQ = (
   queryOptions({
     queryKey: ["playable-stream", type, tmdbId, season ?? 0, episode ?? 0],
     queryFn: () => getPlayableStream({ data: { type, tmdbId, season, episode } }),
-    staleTime: 0,
-    gcTime: 0,
+    // A stream link lasts ~6 hours. Re-fetching it on tab focus/reconnect
+    // handed the player a brand-new URL, which reloaded the video from the
+    // start and spent another FRAMEX token. Only Retry (or an expired link)
+    // should ask for a new one.
+    staleTime: 5 * 60 * 60 * 1000,
+    gcTime: 5 * 60 * 60 * 1000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchOnMount: false,
+    retry: 1,
     enabled: tmdbId > 0,
   });
 
