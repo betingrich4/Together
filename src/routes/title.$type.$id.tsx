@@ -1,34 +1,21 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { AppLayout } from "@/components/app-layout";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui-bits";
-import { getMovieDetail } from "@/lib/movies.functions";
-import type { MovieDetail } from "@/lib/movies";
+import { movieDetailQ } from "@/lib/movies.queries";
+import type { MediaType } from "@/lib/room-protocol";
 
-// @ts-ignore
 export const Route = createFileRoute("/title/$type/$id")({
   component: TitleDetailsPage,
 });
 
 function TitleDetailsPage() {
-  const params = Route.useParams() as any;
-  const [title, setTitle] = useState<MovieDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const data = await getMovieDetail({ type: params.type, tmdbId: parseInt(params.id, 10) });
-        setTitle(data.detail);
-      } catch (err) {
-        console.error("Failed to load title:", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
-  }, [params.type, params.id]);
+  const params = Route.useParams() as { type: MediaType; id: string };
+  const tmdbId = parseInt(params.id, 10);
+  const { data, isLoading } = useQuery(movieDetailQ(params.type, tmdbId));
+  const title = data?.detail ?? null;
+  const loading = isLoading;
 
   if (loading) {
     return (

@@ -1,46 +1,31 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { AppLayout } from "@/components/app-layout";
 import { Input } from "@/components/ui/input";
 import { Icon } from "@/components/ui-bits";
-import { searchMovies } from "@/lib/movies.functions";
-import type { CatalogItem } from "@/lib/movies";
-import { Link } from "@tanstack/react-router";
+import { catalogSearchQ } from "@/lib/movies.queries";
 
-// @ts-ignore
 export const Route = createFileRoute("/search")({
   component: SearchPage,
 });
 
+function useDebounced<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(value), delayMs);
+    return () => clearTimeout(id);
+  }, [value, delayMs]);
+  return debounced;
+}
+
 function SearchPage() {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<CatalogItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [searched, setSearched] = useState(false);
-
-  useEffect(() => {
-    if (!query.trim()) {
-      setResults([]);
-      setSearched(false);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      setLoading(true);
-      setSearched(true);
-      try {
-        const res = await searchMovies({ q: query.trim() });
-        setResults(res.results);
-      } catch (err) {
-        console.error("Search failed:", err);
-        setResults([]);
-      } finally {
-        setLoading(false);
-      }
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [query]);
+  const debouncedQuery = useDebounced(query, 300);
+  const searched = query.trim().length > 0;
+  const { data, isLoading } = useQuery(catalogSearchQ(debouncedQuery));
+  const results = data?.results ?? [];
+  const loading = isLoading && searched;
 
   return (
     <AppLayout>

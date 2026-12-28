@@ -1,41 +1,20 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { AppLayout } from "@/components/app-layout";
 import { Icon } from "@/components/ui-bits";
-import { getCatalog } from "@/lib/movies.functions";
-import type { CatalogItem } from "@/lib/movies";
-import { Link } from "@tanstack/react-router";
+import { catalogQ } from "@/lib/movies.queries";
+import type { BrowseKind } from "@/lib/movies";
 
-// @ts-ignore
 export const Route = createFileRoute("/movies")({
   component: MoviesPage,
 });
 
 function MoviesPage() {
-  const [kind, setKind] = useState<"popular" | "latest" | "upcoming">("popular");
-  const [movies, setMovies] = useState<CatalogItem[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const load = async () => {
-      setLoading(true);
-      try {
-        const res = await getCatalog({
-          type: "movie",
-          page: 1,
-          provider: "8",
-          kind,
-        });
-        setMovies(res.results || []);
-      } catch (err) {
-        console.error("Failed to load movies:", err);
-        setMovies([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    load();
-  }, [kind]);
+  const [kind, setKind] = useState<BrowseKind>("popular");
+  const { data, isLoading } = useQuery(catalogQ("movie", 1, kind));
+  const movies = data?.results ?? [];
+  const loading = isLoading;
 
   return (
     <AppLayout>
