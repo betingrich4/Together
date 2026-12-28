@@ -17,7 +17,7 @@ import { Route as SearchRouteImport } from './routes/search'
 import { Route as TvRouteImport } from './routes/tv'
 import { Route as ApiStreamRouteImport } from './routes/api/stream'
 import { Route as GenreSlugRouteImport } from './routes/genre.$slug'
-import { Route as RoomCodeRouteImport } from './routes/room.$code'
+import { Route as RoomCodeRouteImport } from './routes/room_.$code'
 import { Route as ApiRoomRoomIdRouteImport } from './routes/api/room.$roomId'
 import { Route as TitleTypeIdRouteImport } from './routes/title.$type.$id'
 
@@ -62,9 +62,9 @@ const GenreSlugRoute = GenreSlugRouteImport.update({
   getParentRoute: () => rootRouteImport,
 } as any)
 const RoomCodeRoute = RoomCodeRouteImport.update({
-  id: '/$code',
-  path: '/$code',
-  getParentRoute: () => RoomRoute,
+  id: '/room_/$code',
+  path: '/room/$code',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ApiRoomRoomIdRoute = ApiRoomRoomIdRouteImport.update({
   id: '/api/room/$roomId',
@@ -81,7 +81,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/movies': typeof MoviesRoute
   '/my-list': typeof MyListRoute
-  '/room': typeof RoomRouteWithChildren
+  '/room': typeof RoomRoute
   '/search': typeof SearchRoute
   '/tv': typeof TvRoute
   '/api/stream': typeof ApiStreamRoute
@@ -94,7 +94,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/movies': typeof MoviesRoute
   '/my-list': typeof MyListRoute
-  '/room': typeof RoomRouteWithChildren
+  '/room': typeof RoomRoute
   '/search': typeof SearchRoute
   '/tv': typeof TvRoute
   '/api/stream': typeof ApiStreamRoute
@@ -108,12 +108,12 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/movies': typeof MoviesRoute
   '/my-list': typeof MyListRoute
-  '/room': typeof RoomRouteWithChildren
+  '/room': typeof RoomRoute
   '/search': typeof SearchRoute
   '/tv': typeof TvRoute
   '/api/stream': typeof ApiStreamRoute
   '/genre/$slug': typeof GenreSlugRoute
-  '/room/$code': typeof RoomCodeRoute
+  '/room_/$code': typeof RoomCodeRoute
   '/api/room/$roomId': typeof ApiRoomRoomIdRoute
   '/title/$type/$id': typeof TitleTypeIdRoute
 }
@@ -154,7 +154,7 @@ export interface FileRouteTypes {
     | '/tv'
     | '/api/stream'
     | '/genre/$slug'
-    | '/room/$code'
+    | '/room_/$code'
     | '/api/room/$roomId'
     | '/title/$type/$id'
   fileRoutesById: FileRoutesById
@@ -163,11 +163,12 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   MoviesRoute: typeof MoviesRoute
   MyListRoute: typeof MyListRoute
-  RoomRoute: typeof RoomRouteWithChildren
+  RoomRoute: typeof RoomRoute
   SearchRoute: typeof SearchRoute
   TvRoute: typeof TvRoute
   ApiStreamRoute: typeof ApiStreamRoute
   GenreSlugRoute: typeof GenreSlugRoute
+  RoomCodeRoute: typeof RoomCodeRoute
   ApiRoomRoomIdRoute: typeof ApiRoomRoomIdRoute
   TitleTypeIdRoute: typeof TitleTypeIdRoute
 }
@@ -230,12 +231,12 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof GenreSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/room/$code': {
-      id: '/room/$code'
-      path: '/$code'
+    '/room_/$code': {
+      id: '/room_/$code'
+      path: '/room/$code'
       fullPath: '/room/$code'
       preLoaderRoute: typeof RoomCodeRouteImport
-      parentRoute: typeof RoomRoute
+      parentRoute: typeof rootRouteImport
     }
     '/api/room/$roomId': {
       id: '/api/room/$roomId'
@@ -254,25 +255,16 @@ declare module '@tanstack/react-router' {
   }
 }
 
-interface RoomRouteChildren {
-  RoomCodeRoute: typeof RoomCodeRoute
-}
-
-const RoomRouteChildren: RoomRouteChildren = {
-  RoomCodeRoute: RoomCodeRoute,
-}
-
-const RoomRouteWithChildren = RoomRoute._addFileChildren(RoomRouteChildren)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   MoviesRoute: MoviesRoute,
   MyListRoute: MyListRoute,
-  RoomRoute: RoomRouteWithChildren,
+  RoomRoute: RoomRoute,
   SearchRoute: SearchRoute,
   TvRoute: TvRoute,
   ApiStreamRoute: ApiStreamRoute,
   GenreSlugRoute: GenreSlugRoute,
+  RoomCodeRoute: RoomCodeRoute,
   ApiRoomRoomIdRoute: ApiRoomRoomIdRoute,
   TitleTypeIdRoute: TitleTypeIdRoute,
 }

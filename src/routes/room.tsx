@@ -1,25 +1,46 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useState } from "react";
+import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { AppLayout } from "@/components/app-layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Icon } from "@/components/ui-bits";
-import { Link } from "@tanstack/react-router";
+import { getSavedRooms, type SavedRoom } from "@/lib/identity";
 
-// @ts-ignore - Route file generation
 export const Route = createFileRoute("/room")({
   component: RoomHubPage,
 });
 
+// Short, easy-to-say-over-chat room codes — uppercase letters/digits only,
+// skipping visually-ambiguous characters (0/O, 1/I/L) so a code read aloud
+// or typed on a phone keyboard is never misheard/mistyped.
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function generateRoomCode(length = 6): string {
+  let code = "";
+  for (let i = 0; i < length; i++) {
+    code += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
 function RoomHubPage() {
+  const navigate = useNavigate();
   const [roomCode, setRoomCode] = useState("");
-  const savedRooms: any[] = []; // TODO: Load from identity.getSavedRooms()
+  const [creating, setCreating] = useState(false);
+  const [savedRooms, setSavedRooms] = useState<SavedRoom[]>([]);
+
+  useEffect(() => {
+    setSavedRooms(getSavedRooms());
+  }, []);
+
+  const handleCreate = () => {
+    setCreating(true);
+    const code = generateRoomCode();
+    void navigate({ to: "/room/$code", params: { code } });
+  };
 
   const handleJoin = () => {
-    if (roomCode.trim()) {
-      // Navigate to room/$code
-      window.location.href = `/room/${roomCode.trim()}`;
-    }
+    const code = roomCode.trim().toUpperCase();
+    if (code) void navigate({ to: "/room/$code", params: { code } });
   };
 
   return (
@@ -41,9 +62,9 @@ function RoomHubPage() {
             <p className="text-muted-foreground text-sm mb-4">
               Start a new watch party and share the code with a friend
             </p>
-            <Button className="w-full gap-2">
-              <Icon name="fa-plus" />
-              Create Room
+            <Button className="w-full gap-2" onClick={handleCreate} disabled={creating}>
+              <Icon name={creating ? "fa-spinner" : "fa-plus"} className={creating ? "fa-spin" : ""} />
+              {creating ? "Creating…" : "Create Room"}
             </Button>
           </div>
 
@@ -63,7 +84,7 @@ function RoomHubPage() {
                 maxLength={6}
                 className="text-center font-mono text-lg"
               />
-              <Button onClick={handleJoin} variant="outline" className="gap-2">
+              <Button onClick={handleJoin} variant="outline" className="gap-2" disabled={!roomCode.trim()}>
                 <Icon name="fa-arrow-right" />
                 Join
               </Button>
@@ -79,7 +100,8 @@ function RoomHubPage() {
               {savedRooms.map((room) => (
                 <Link
                   key={room.code}
-                  to={`/room/${room.code}` as any}
+                  to="/room/$code"
+                  params={{ code: room.code }}
                   className="bg-card rounded-lg p-4 border border-border hover:border-accent transition-colors cursor-pointer"
                 >
                   <p className="font-mono text-sm text-accent mb-2">{room.code}</p>

@@ -3,12 +3,13 @@
 // name, createdAt). Same name on a second device = same user, same Continue
 // Watching and My List. Each user can be in one active room at a time.
 import { createServerFn } from "@tanstack/react-start";
-import type { SelectedMovie } from "./room-protocol";
+import type { SelectedMovie, WatchHistoryEntry } from "./room-protocol";
 
 const NAME_KEY = "movies4u:display-name";
 const ID_KEY = "movies4u:viewer-id";
 const ROOMS_KEY = "movies4u:rooms";
 const USER_ID_KEY = "movies4u:user-id";
+const CONTINUE_KEY = "movies4u:continue-watching";
 
 // Fall back to the pre-rebrand keys once, so anyone who already used this
 // site under its old name doesn't get silently signed out / lose history.
@@ -107,6 +108,74 @@ export function forgetSavedRoom(code: string): void {
     window.localStorage.setItem(ROOMS_KEY, JSON.stringify(rooms));
   } catch {
     /* ignore */
+  }
+}
+
+/** One title's watch progress, aggregated across every room this browser
+ * has ever watched in — powers the Netflix-style "Continue Watching" row on
+ * the home page. Watch history itself still lives per-room in the Room
+ * Durable Object (see durable-objects/room.ts); this is a client-side
+ * mirror built by touchContinueWatching() every time a room page receives
+ * a fresh `history` snapshot, so the home page can show "pick up where you
+ * left off" without opening a room's WebSocket first. */
+export interface ContinueWatchingEntry {
+  roomCode: string;
+  movie: SelectedMovie;
+  lastPositionSeconds: number;
+  durationSeconds: number | null;
+  finished: boolean;
+  updatedAt: number;
+}
+
+const MAX_CONTINUE_WATCHING = 24;
+
+function continueWatchingKey(movie: SelectedMovie): string {
+  return `${movie.type}:${movie.tmdbId}:${movie.season ?? 0}:${movie.episode ?? 0}`;
+}
+
+export function getContinueWatching(): ContinueWatchingEntry[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CONTINUE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (e): e is ContinueWatchingEntry =>
+          Boolean(e) && typeof e === "object" && typeof (e as ContinueWatchingEntry).roomCode === "string" && Boolean((e as ContinueWatchingEntry).movie),
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  } catch {
+    return [];
+  }
+}
+
+/** Merge a room's latest watch-history entries into the cross-room
+ * Continue Watching list. Safe to call on every `history`/`sync` message a
+ * room page receives — same title watched in the same room again just
+ * updates its existing entry (and its `roomCode`, in case it moved rooms). */
+export function touchContinueWatching(roomCode: string, history: WatchHistoryEntry[]): void {
+  if (typeof window === "undefined" || history.length === 0) return;
+  try {
+    const existing = getContinueWatching();
+    const byKey = new Map(existing.map((entry) => [continueWatchingKey(entry.movie), entry]));
+    for (const h of history) {
+      byKey.set(continueWatchingKey(h.movie), {
+        roomCode,
+        movie: h.movie,
+        lastPositionSeconds: h.lastPositionSeconds,
+        durationSeconds: h.durationSeconds,
+        finished: h.finished,
+        updatedAt: h.updatedAt,
+      });
+    }
+    const merged = Array.from(byKey.values())
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_CONTINUE_WATCHING);
+    window.localStorage.setItem(CONTINUE_KEY, JSON.stringify(merged));
+  } catch {
+    /* storage disabled */
   }
 }
 

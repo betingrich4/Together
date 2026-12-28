@@ -1,9 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppLayout } from "@/components/app-layout";
 import { Icon, SkeletonGrid, EmptyState } from "@/components/ui-bits";
 import { Button } from "@/components/ui/button";
 import { categoriesQ, categoryItemsQ, trendingQ } from "@/lib/movies.queries";
+import { getContinueWatching, type ContinueWatchingEntry } from "@/lib/identity";
 import type { ListItem } from "@/lib/movies";
 
 export const Route = createFileRoute("/")({
@@ -128,6 +130,69 @@ function TrendingRow() {
   );
 }
 
+/** Netflix-style "Continue Watching" row — reads the cross-room watch
+ * progress mirror kept in localStorage by touchContinueWatching() (see
+ * identity.ts), since real watch history lives per-room inside the Room
+ * Durable Object and the home page has no room WebSocket open. Tapping a
+ * tile jumps straight back into whichever room it was last watched in. */
+function ContinueWatchingRow() {
+  const [entries, setEntries] = useState<ContinueWatchingEntry[]>([]);
+
+  useEffect(() => {
+    setEntries(getContinueWatching().filter((e) => !e.finished));
+  }, []);
+
+  if (entries.length === 0) return null;
+
+  return (
+    <div>
+      <h2 className="text-2xl font-bold mb-4" style={{ fontFamily: "var(--font-display)" }}>
+        Continue Watching
+      </h2>
+      <div className="flex gap-3 overflow-x-auto pb-1">
+        {entries.map((entry) => {
+          const pct = entry.durationSeconds
+            ? Math.min(100, Math.round((entry.lastPositionSeconds / entry.durationSeconds) * 100))
+            : null;
+          return (
+            <Link
+              key={`${entry.movie.type}-${entry.movie.tmdbId}-${entry.movie.season ?? 0}-${entry.movie.episode ?? 0}`}
+              to="/room/$code"
+              params={{ code: entry.roomCode }}
+              className="group w-36 shrink-0 text-left sm:w-44"
+            >
+              <div className="relative aspect-video overflow-hidden rounded-lg bg-secondary">
+                {entry.movie.cover ? (
+                  <img
+                    src={entry.movie.cover}
+                    alt={entry.movie.title}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover transition-transform group-hover:scale-110"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-secondary">
+                    <Icon name={entry.movie.type === "tv" ? "fa-tv" : "fa-film"} className="text-2xl text-muted-foreground" />
+                  </div>
+                )}
+                <div className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/40 group-hover:opacity-100">
+                  <Icon name="fa-play" className="text-xl text-white" />
+                </div>
+                {pct != null && (
+                  <div className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
+                    <div className="h-full bg-accent" style={{ width: `${pct}%` }} />
+                  </div>
+                )}
+              </div>
+              <p className="mt-1.5 line-clamp-1 text-xs font-medium">{entry.movie.title}</p>
+            </Link>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function CategoryRows() {
   const { data, isLoading, isError } = useQuery(categoriesQ());
   const lists = data?.lists ?? [];
@@ -211,6 +276,7 @@ function HomePage() {
           </div>
         </div>
 
+        <ContinueWatchingRow />
         <TrendingRow />
         <CategoryRows />
       </div>

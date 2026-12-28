@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { z } from "zod";
 import { Icon, Avatar, EmptyState } from "@/components/ui-bits";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,13 +10,31 @@ import { RoomChat } from "@/components/room-chat";
 import { FloatingChat } from "@/components/floating-chat";
 import { SyncedPlayer, type NextEpisodeInfo } from "@/components/synced-player";
 import { RelatedVideos } from "@/components/related-videos";
-import { getStoredName, setStoredName, touchSavedRoom } from "@/lib/identity";
+import { getStoredName, setStoredName, touchContinueWatching, touchSavedRoom } from "@/lib/identity";
 import { useRoom } from "@/lib/use-room";
 import { movieDetailQ, movieSubtitlesQ, playableStreamQ } from "@/lib/movies.queries";
 import type { CatalogItem } from "@/lib/movies";
-import type { ChatReplyPreview, WatchHistoryEntry } from "@/lib/room-protocol";
+import type { ChatReplyPreview, MediaType, WatchHistoryEntry } from "@/lib/room-protocol";
 
-export const Route = createFileRoute("/room/$code")({
+// Carries a title picked on the title-detail page (see
+// routes/title.$type.$id.tsx's Play/Watch Together buttons) into a freshly
+// created room — so clicking "Play" there can jump straight into a
+// solo-watch session instead of landing on an empty "choose what to watch"
+// room. `autostart=1` additionally fires `start-watching` the moment the
+// movie is selected (Play); without it the title is just pre-selected and
+// waits for the viewer to press Start (Watch Together, so a partner who
+// joins a beat later still sees the "start together" moment).
+const roomDeepLinkSearch = z.object({
+  playType: z.enum(["movie", "tv"]).optional(),
+  playId: z.coerce.number().int().positive().optional(),
+  playTitle: z.string().optional(),
+  playCover: z.string().optional(),
+  playYear: z.string().optional(),
+  autostart: z.coerce.boolean().optional(),
+});
+
+export const Route = createFileRoute("/room_/$code")({
+  validateSearch: roomDeepLinkSearch,
   component: RoomPage,
 });
 
@@ -130,12 +149,14 @@ function HistoryStrip({ history, onResume }: { history: WatchHistoryEntry[]; onR
 
 function RoomPage() {
   const { code } = Route.useParams();
+  const deepLink = Route.useSearch();
   const navigate = useNavigate();
   const [name, setName] = useState<string | null>(null);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [season, setSeason] = useState(1);
   const [episode, setEpisode] = useState(1);
   const [relatedOpen, setRelatedOpen] = useState(true);
+  const deepLinkAppliedRef = useRef(false);
 
   useEffect(() => {
     const stored = getStoredName();
@@ -147,6 +168,35 @@ function RoomPage() {
   useEffect(() => {
     if (snapshot.status === "open") touchSavedRoom(code, snapshot.peer?.name ?? null, snapshot.movie);
   }, [snapshot.status, snapshot.peer?.name, snapshot.movie, code]);
+
+  useEffect(() => {
+    if (snapshot.history.length > 0) touchContinueWatching(code, snapshot.history);
+  }, [snapshot.history, code]);
+
+  // Apply a title carried over from the title-detail page's Play/Watch
+  // Together buttons, exactly once, the moment the socket is actually open
+  // (sending "select-movie" before then would silently no-op — see
+  // use-room.ts's send()). Only fires into a genuinely empty room, so
+  // reconnecting to a room that already has a movie picked never clobbers it.
+  useEffect(() => {
+    if (deepLinkAppliedRef.current) return;
+    if (snapshot.status !== "open" || snapshot.movie) return;
+    if (!deepLink.playType || !deepLink.playId) return;
+    deepLinkAppliedRef.current = true;
+    const movie = {
+      type: deepLink.playType as MediaType,
+      tmdbId: deepLink.playId,
+      title: deepLink.playTitle ?? "Untitled",
+      cover: deepLink.playCover ?? "",
+      year: deepLink.playYear ?? "",
+      ...(deepLink.playType === "tv" ? { season: 1, episode: 1 } : {}),
+    };
+    send({ type: "select-movie", movie });
+    if (deepLink.autostart) send({ type: "start-watching" });
+    // Clear the deep-link params from the URL once applied, so a later
+    // reload/reconnect doesn't try to re-apply (or re-autostart) it.
+    void navigate({ to: "/room/$code", params: { code }, search: {}, replace: true });
+  }, [deepLink, snapshot.status, snapshot.movie, send, navigate, code]);
 
   const movie = snapshot.movie;
   const streamQuery = useQuery(
@@ -523,9 +573,15 @@ function RoomPage() {
         {/* The sidebar chat is only useful before/without an active player —
             once a movie is playing, the floating chat docked inside the
             player itself (chatOverlay above) covers the same need without
-            a second, redundant chat panel sitting under the video. */}
+            a second, redundant chat panel sitting under the video. On
+            narrower screens the sidebar sits below the hero/browse section,
+            which made chat feel "missing" until you scrolled all the way
+            down — so on small screens a floating bubble (same component the
+            player uses) stays reachable instantly instead, and the inline
+            panel only renders at the `lg` breakpoint where it's already
+            on-screen beside the content. */}
         {!(snapshot.watching && movie) && (
-          <aside className="min-h-[420px] lg:min-h-0">
+          <aside className="hidden min-h-0 lg:block lg:min-h-[420px]">
             <RoomChat
               chat={snapshot.chat}
               youId={snapshot.you?.id ?? null}
@@ -541,6 +597,23 @@ function RoomPage() {
           </aside>
         )}
       </div>
+
+      {!(snapshot.watching && movie) && (
+        <div className="lg:hidden">
+          <FloatingChat
+            chat={snapshot.chat}
+            youId={snapshot.you?.id ?? null}
+            peerName={snapshot.peer?.name ?? null}
+            peerOnline={hasPartner}
+            partnerBrowsing={snapshot.partnerBrowsing}
+            chatAcceptedId={snapshot.chatAcceptedId}
+            chatError={snapshot.chatError}
+            connectionStatus={snapshot.status}
+            draftStorageKey={`room-chat-draft-${code}`}
+            onSend={(text, replyTo, clientMessageId) => send({ type: "chat", text, replyTo, clientMessageId })}
+          />
+        </div>
+      )}
 
       <MovieBrowser
         open={browserOpen}

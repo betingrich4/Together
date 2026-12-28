@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon, Avatar } from "./ui-bits";
 import type { BrowsingItem, ChatEntry, ChatReplyPreview } from "@/lib/room-protocol";
 
@@ -14,7 +14,7 @@ type StoredChatDraft = { value: string; replyTo: ChatReplyPreview | null; pendin
  * mirrors the WhatsApp/Telegram "swipe a message to reply" gesture. A
  * small reply arrow fades in as you drag past the threshold; releasing
  * past it fires `onReply` with a lightweight preview of this message. */
-function ChatBubble({
+const ChatBubble = memo(function ChatBubble({
   entry,
   mine,
   showHeader,
@@ -103,7 +103,7 @@ function ChatBubble({
       </div>
     </div>
   );
-}
+});
 
 export function RoomChat({
   chat,
@@ -140,20 +140,46 @@ export function RoomChat({
   const wasConnectedRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+  // Mirrors `value` without being a render dependency, so handleReply below
+  // can read the latest draft text while keeping a stable function
+  // identity across keystrokes (a new identity every render would defeat
+  // memo()'ing ChatBubble, which is the whole point of this ref).
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // Writing to localStorage (JSON.stringify + setItem, both synchronous and
+  // occasionally slow on low-end devices) on *every keystroke* was the main
+  // cause of the chat feeling laggy while typing. Debounce the actual write
+  // by a beat; `value`/`replyTo` state itself still updates instantly so the
+  // input never feels delayed, only the disk write does. Sending a message
+  // or switching rooms still needs the draft persisted immediately, so
+  // `immediate` flushes synchronously for those call sites.
   function persistDraft(
     nextValue = value,
     nextReplyTo = replyTo,
     nextPending = pendingDraft.current,
+    immediate = false,
   ) {
     if (!draftStorageKey || typeof window === "undefined") return;
-    try {
-      if (!nextValue && !nextPending) window.localStorage.removeItem(draftStorageKey);
-      else window.localStorage.setItem(draftStorageKey, JSON.stringify({ value: nextValue, replyTo: nextReplyTo, pending: nextPending }));
-    } catch {
-      /* storage may be disabled or full; in-memory draft handling remains active */
+    const write = () => {
+      try {
+        if (!nextValue && !nextPending) window.localStorage.removeItem(draftStorageKey);
+        else window.localStorage.setItem(draftStorageKey, JSON.stringify({ value: nextValue, replyTo: nextReplyTo, pending: nextPending }));
+      } catch {
+        /* storage may be disabled or full; in-memory draft handling remains active */
+      }
+    };
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    if (immediate) {
+      write();
+    } else {
+      persistTimerRef.current = setTimeout(write, 300);
     }
   }
+
+  useEffect(() => () => { if (persistTimerRef.current) clearTimeout(persistTimerRef.current); }, []);
 
   useEffect(() => {
     if (!draftStorageKey || typeof window === "undefined") return;
@@ -239,6 +265,29 @@ export function RoomChat({
     stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   }
 
+  // Stable identity across renders (unlike an inline arrow function per
+  // bubble) so memo()'d ChatBubble instances don't re-render just because
+  // their *parent* re-rendered (e.g. on every keystroke in the input below)
+  // — the actual point of memoizing ChatBubble in the first place.
+  const handleReply = useCallback((preview: ChatReplyPreview) => {
+    setReplyTo(preview);
+    persistDraft(valueRef.current, preview, pendingDraft.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Precompute grouping once per `chat` change instead of on every render
+  // of the list (e.g. a parent re-render from input typing no longer
+  // reruns this O(n) pass at all, since `chat` itself hasn't changed).
+  const rows = useMemo(
+    () =>
+      chat.map((entry, i) => {
+        const prev = chat[i - 1];
+        const grouped = Boolean(prev && prev.from === entry.from && entry.at - prev.at < 60_000 && !entry.replyTo);
+        return { entry, grouped };
+      }),
+    [chat],
+  );
+
   return (
     <div className={`glass flex h-full min-h-0 flex-col ${compact ? "text-sm" : ""}`}>
       <div className={`flex items-center gap-2.5 border-b border-border ${compact ? "px-3 py-2" : "px-4 py-3"}`}>
@@ -277,23 +326,15 @@ export function RoomChat({
             </p>
           </div>
         )}
-        {chat.map((entry, i) => {
-          const mine = entry.from === youId;
-          const prev = chat[i - 1];
-          const grouped = Boolean(prev && prev.from === entry.from && entry.at - prev.at < 60_000 && !entry.replyTo);
-          return (
-            <ChatBubble
-              key={entry.id}
-              entry={entry}
-              mine={mine}
-              showHeader={!grouped}
-              onReply={(preview) => {
-                setReplyTo(preview);
-                persistDraft(value, preview, pendingDraft.current);
-              }}
-            />
-          );
-        })}
+        {rows.map(({ entry, grouped }) => (
+          <ChatBubble
+            key={entry.id}
+            entry={entry}
+            mine={entry.from === youId}
+            showHeader={!grouped}
+            onReply={handleReply}
+          />
+        ))}
       </div>
 
       {replyTo && (
@@ -325,7 +366,7 @@ export function RoomChat({
           const clientMessageId = crypto.randomUUID();
           const pending = { id: clientMessageId, text, replyTo };
           pendingDraft.current = pending;
-          persistDraft(value, replyTo, pending);
+          persistDraft(value, replyTo, pending, true);
           const sent = onSend(text, replyTo ?? undefined, clientMessageId);
           if (sent === false) {
             pendingDraft.current = null;
