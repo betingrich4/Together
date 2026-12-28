@@ -96,6 +96,18 @@ function NameGate({ onSubmit }: { onSubmit: (name: string) => void }) {
   );
 }
 
+// Matches synced-player.tsx's own clock format, so "time left" here lines
+// up with what's shown on screen during actual playback.
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = Math.floor(seconds % 60);
+  return h > 0
+    ? `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`
+    : `${m}:${s.toString().padStart(2, "0")}`;
+}
+
 function HistoryStrip({ history, onResume }: { history: WatchHistoryEntry[]; onResume: (entry: WatchHistoryEntry) => void }) {
   if (history.length === 0) return null;
   return (
@@ -109,6 +121,11 @@ function HistoryStrip({ history, onResume }: { history: WatchHistoryEntry[]; onR
           const pct = entry.durationSeconds
             ? Math.min(100, Math.round((entry.lastPositionSeconds / entry.durationSeconds) * 100))
             : null;
+          const remaining = entry.durationSeconds ? Math.max(0, entry.durationSeconds - entry.lastPositionSeconds) : null;
+          const episodeLabel =
+            entry.movie.type === "tv" && entry.movie.season && entry.movie.episode
+              ? `S${entry.movie.season} E${entry.movie.episode}`
+              : null;
           return (
             <button
               key={`${entry.movie.type}-${entry.movie.tmdbId}-${entry.movie.season ?? 0}-${entry.movie.episode ?? 0}`}
@@ -127,18 +144,30 @@ function HistoryStrip({ history, onResume }: { history: WatchHistoryEntry[]; onR
                 <div className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-hover:bg-black/40 group-hover:opacity-100">
                   <Icon name={entry.finished ? "fa-rotate-right" : "fa-play"} className="text-xl text-white" />
                 </div>
+                {episodeLabel && (
+                  <span className="absolute left-1.5 top-1.5 rounded-full bg-black/70 px-1.5 py-0.5 text-[9px] font-bold text-foreground">
+                    {episodeLabel}
+                  </span>
+                )}
                 {pct != null && !entry.finished && (
                   <div className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
                     <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
                   </div>
                 )}
                 {entry.finished && (
-                  <span className="absolute left-1.5 top-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-primary-foreground">
+                  <span className="absolute right-1.5 top-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-primary-foreground">
                     Watched
                   </span>
                 )}
               </div>
               <p className="mt-1.5 line-clamp-1 text-xs font-medium">{entry.movie.title}</p>
+              <p className="line-clamp-1 text-[10px] text-muted-foreground">
+                {entry.finished
+                  ? episodeLabel ?? "Finished"
+                  : remaining != null
+                    ? `${formatClock(remaining)} left`
+                    : formatClock(entry.lastPositionSeconds)}
+              </p>
             </button>
           );
         })}

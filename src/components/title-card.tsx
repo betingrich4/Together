@@ -1,5 +1,7 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
+import type * as React from "react";
 import { Icon } from "./ui-bits";
+import { randomRoomCode } from "@/lib/room-protocol";
 import type { CatalogItem } from "@/lib/movies";
 
 /** The single Netflix-style poster card used on every browse surface (Home
@@ -9,6 +11,33 @@ import type { CatalogItem } from "@/lib/movies";
  * wired into the in-room "Browse" dialog. This is the page-navigating
  * sibling: a plain `<Link>` to the title page instead of an onPick callback. */
 export function TitleCard({ item }: { item: CatalogItem }) {
+  const navigate = useNavigate();
+
+  // Lets a card be played immediately from the home/browse grid — without
+  // first clicking through to the title page just to hit its own Play
+  // button — the same way Netflix's hover card has its own play control.
+  // Mirrors goToRoom(true) on title.$type.$id.tsx: spins up a brand-new
+  // solo room and deep-links the title into it via search params, which
+  // room_.$code.tsx applies (select-movie + start-watching) the instant
+  // its socket opens.
+  function playSolo(e: React.MouseEvent | React.KeyboardEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const code = randomRoomCode().slice(0, 6);
+    void navigate({
+      to: "/room/$code",
+      params: { code },
+      search: {
+        playType: item.type,
+        playId: item.tmdbId,
+        playTitle: item.title,
+        playCover: item.cover,
+        playYear: item.year,
+        autostart: true,
+      },
+    });
+  }
+
   return (
     <Link to={`/title/${item.type}/${item.tmdbId}` as any} className="group block text-left">
       <div className="poster-tile">
@@ -19,11 +48,26 @@ export function TitleCard({ item }: { item: CatalogItem }) {
             <Icon name={item.type === "tv" ? "fa-tv" : "fa-film"} className="text-2xl text-muted-foreground" />
           </div>
         )}
-        <div className="absolute inset-0 z-20 flex items-end bg-gradient-to-t from-black/85 via-black/0 to-black/0 p-2 opacity-0 transition-opacity group-hover:opacity-100">
-          <span className="flex items-center gap-1.5 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-black/0 opacity-0 transition-opacity group-hover:bg-black/60 group-hover:opacity-100">
+          {/* A <span role="button"> instead of a real <button> — this card
+              is itself an <a> (via Link), and nesting an interactive
+              <button> inside an <a> is invalid HTML. preventDefault +
+              stopPropagation on both click and keyboard activation still
+              fully stops the surrounding Link from navigating. */}
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label={`Play ${item.title} now, solo`}
+            title="Play now (solo)"
+            onClick={playSolo}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") playSolo(e);
+            }}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-110 hover:bg-accent-hover"
+          >
             <Icon name="fa-play" />
-            View
           </span>
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-white/80">View details</span>
         </div>
         {item.rating > 0 && (
           <span className="absolute right-1.5 top-1.5 z-20 flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-gold">
